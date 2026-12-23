@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -428,7 +428,9 @@ class WashTowerCard extends HTMLElement {
     this._confirm = {};
     this._confirmStart = {};
     this._syncing = {};
-    this._synced = {};
+    this._syncGap = 28000; // SmartThinQ answers from its own cache for 25 seconds after any LG request
+    this._syncAt = 0;
+    this._syncDone = {};
     this._levels = {};
   }
 
@@ -618,7 +620,7 @@ class WashTowerCard extends HTMLElement {
     const delay = delayE && { entity: delayE, ends: delayE === stops, hours: Number(delayE.state) || 0 };
     const cycles = this._state(this._sibling(side, c.status, "sensor", (id, e) => /^cycle_count/.test(e.translation_key ?? "")));
 
-    const base = { side, c, smartReady, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
+    const base = { side, c, smartReady, smartRaw, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
       select, selectId, picked, armed, ops, opE, device, since: source ? Date.parse(source.last_changed) : NaN,
       power: this._state(switchId), switchId, pauseBtn: this._state(pauseId), pauseId };
     return { ...base, ...this._visual(base) };
@@ -722,23 +724,44 @@ class WashTowerCard extends HTMLElement {
     return this._call(m.side, [this._operation(m, option)]);
   }
 
-  /** Ask SmartThinQ for a fresh reading, at most once a minute because LG blocks heavy polling. */
+  /**
+   * Ask SmartThinQ for a fresh reading. One LG request covers both units, and a request made within
+   * 25 seconds of the last one silently returns old data, so a second one follows once that has passed.
+   */
   async _sync(side) {
-    let m = this._model(side);
-    if (m.smartReady || missing(m.device)) return m;
-    if (Date.now() - (this._synced[side] ?? 0) > 60000) {
-      this._synced[side] = Date.now();
-      this._syncing[side] = true;
-      this._say(side, "Checking with SmartThinQ…", 20000);
-      const error = await this._send("homeassistant", "update_entity", { entity_id: m.c.device });
-      for (let i = 0; i < 20 && !error && !this._model(side).smartReady; i++) await new Promise((done) => setTimeout(done, 500));
-      this._syncing[side] = false;
-      clearTimeout(this._hint[side]?.timer);
-      delete this._hint[side];
-      this._render();
-      m = this._model(side);
+    const ready = () => this._model(side).smartReady;
+    const first = this._model(side);
+    if (first.smartReady || missing(first.device) || Date.now() - (this._syncDone[side] ?? 0) < 60000) return first;
+    const ids = SIDES.map((x) => this._config[x].device).filter((id) => !missing(this._hass.states[id]));
+    const until = async (time) => {
+      while (Date.now() < time && !ready() && this.isConnected) await new Promise((done) => setTimeout(done, 400));
+    };
+    this._syncing[side] = true;
+    this._say(side, "Checking with SmartThinQ…", 90000);
+    for (let i = 0; i < 2 && !ready() && this.isConnected; i++) {
+      if (Date.now() - this._syncAt < this._syncGap) {
+        this._say(side, "Still checking. This can take 30 seconds…", 90000);
+        await until(this._syncAt + this._syncGap);
+        if (ready() || !this.isConnected) break;
+      }
+      this._syncAt = Date.now();
+      if (await this._send("homeassistant", "update_entity", { entity_id: ids })) break;
+      await until(Date.now() + 6000);
     }
-    return m;
+    this._syncing[side] = false;
+    clearTimeout(this._hint[side]?.timer);
+    delete this._hint[side];
+    if (!ready()) this._syncDone[side] = Date.now();
+    this._render();
+    return this._model(side);
+  }
+
+  /** Say what SmartThinQ itself sees, because that is what decides whether a cycle can be sent. */
+  _behind(m) {
+    if (missing(m.device)) return "SmartThinQ has lost contact with LG. LG may be blocking it.";
+    if (clean(m.device.state) === "off") return `SmartThinQ still shows the ${m.side} as off. LG may be slow or blocking it.`;
+    if (clean(m.attrs.remote_start) !== "on") return `SmartThinQ still shows Remote Start off on the ${m.side}. Try again in a few minutes.`;
+    return `SmartThinQ sees the ${m.side} as "${String(m.smartRaw ?? "unknown").replace(/_/g, " ")}", so it won't take a cycle yet.`;
   }
 
   _armHint(m) {
@@ -790,7 +813,7 @@ class WashTowerCard extends HTMLElement {
       return this._operate(m, m.ops.start);
     }
     m = await this._sync(side);
-    if (m.running || m.machineOff) return undefined; // changed while syncing
+    if (m.running || m.machineOff || !this.isConnected) return undefined; // changed while syncing
     if (m.armed === false) return this._say(side, this._armHint(m));
     const picked = m.picked;
     if (m.smartReady || (picked && !missing(m.device))) {
@@ -825,9 +848,9 @@ class WashTowerCard extends HTMLElement {
     if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
     if (!m.options.length) return this._say(side, "No cycle list from SmartThinQ yet.");
     m = await this._sync(side);
-    if (m.running || m.machineOff) return undefined; // changed while syncing
+    if (m.running || m.machineOff || !this.isConnected) return undefined; // changed while syncing
     if (m.select && !m.smartReady)
-      return this._say(side, m.armed === false ? this._armHint(m) : `SmartThinQ hasn't caught up with the ${side}. Try again in a few minutes.`, 9000);
+      return this._say(side, m.armed === false ? this._armHint(m) : this._behind(m), 9000);
     if (m.armed === false) return this._say(side, this._armHint(m));
     return this._openSheet(m);
   }
@@ -905,6 +928,13 @@ class WashTowerCard extends HTMLElement {
       seen.add(name);
       rows.push([name, onOff(v)]);
     }
+    if (m.device) {
+      const off = clean(m.device.state) === "off";
+      const seen = missing(m.device) ? "Unavailable" : off ? "Off" : `${isBlank(m.smartRaw) ? "On" : onOff(m.smartRaw)}, Remote Start ${clean(m.attrs.remote_start) === "on" ? "on" : "off"}`;
+      rows.push(["SmartThinQ sees", seen]);
+      const at = Date.parse(m.device.last_updated);
+      if (!Number.isNaN(at)) rows.push(["SmartThinQ last changed", this._clock(at)]);
+    }
     if (!missing(m.cycles)) rows.push(["Cycles run", m.cycles.state]);
     const dl = document.createElement("dl");
     for (const [name, value] of rows.filter(([, v]) => v)) {
@@ -922,13 +952,17 @@ class WashTowerCard extends HTMLElement {
   }
 
   _finish(m) {
+    return this._clock(Date.now() + m.left * 60000);
+  }
+
+  _clock(time) {
     const { language, time_format: format } = this._hass.locale ?? {};
     const options = { hour: "numeric", minute: "2-digit" };
     if (format === "12" || format === "24") options.hour12 = format === "12";
     try {
-      return new Date(Date.now() + m.left * 60000).toLocaleTimeString(language, options);
+      return new Date(time).toLocaleTimeString(language, options);
     } catch {
-      return new Date(Date.now() + m.left * 60000).toLocaleTimeString([], options);
+      return new Date(time).toLocaleTimeString([], options);
     }
   }
 

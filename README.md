@@ -36,7 +36,7 @@ An animated Home Assistant dashboard card for the LG WashTower, in the style of 
 - **Some of the animation is estimated.** LG usually doesn't report filling or draining, so the card shows filling at the start of each wash and rinse, and draining at the start of each spin. If the dryer doesn't report its temperature, the heat level is a guess from the cycle name.
 - **Settings can disappear mid-load.** SmartThinQ may stop reporting the cycle, temperature and dry level while a load runs. The card remembers what it knew for loads you start from it, in that browser only.
 - **The wrong cycle is possible with LG ThinQ's own start.** [Owners report](https://github.com/home-assistant/core/issues/172035) that it can run the default cycle instead of yours. The card starts through SmartThinQ first, and asks for a second tap before using LG ThinQ's start. The delay timer also goes through LG ThinQ, so check the machine's display after setting one.
-- **The two integrations can disagree for a few minutes.** Tapping Cycle or Start makes SmartThinQ check again, at most once a minute.
+- **The two integrations can disagree for a few minutes.** Tapping Cycle or Start makes SmartThinQ check again, which can take about 30 seconds.
 - **It needs the internet.** Both integrations go through LG's cloud.
 - **It is in English only.** With SmartThinQ set to another language, some statuses may not be recognised.
 
@@ -122,7 +122,8 @@ Tap "Washer" or "Dryer" on the card to see every reading your machine reports.
 | What you see | What to do |
 |---|---|
 | "Remote Start is off" | Close the door and hold the Remote button on the machine for 3 seconds |
-| "SmartThinQ hasn't caught up" | Wait a few minutes and try again. If it never catches up, check that `remote_start` is `on` in the attributes of the SmartThinQ sensor |
+| "SmartThinQ still shows the dryer as off" or "Remote Start off" | SmartThinQ is behind, or LG is blocking it. Wait a few minutes and try again. If it continues, check Settings > System > Logs for `smartthinq_sensors`, and use the machine or LG's app meanwhile |
+| "SmartThinQ has lost contact with LG" | Check the SmartThinQ integration under Settings > Devices & services. LG's block can last up to 24 hours |
 | "LG blocked the cycle choice" | Set the cycle and press Start on the machine. LG's block can last up to 24 hours |
 | "LG won't wake it" | Press the power button on the machine |
 | "Offline" | Check the entity names in the card, then check that both integrations are working |
