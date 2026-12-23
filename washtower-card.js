@@ -1,53 +1,42 @@
 /**
  * washtower-card: a Bubble Card styled Lovelace card for the LG WashTower.
  *
- * Reads and controls the machine through two integrations at once:
- *   LG ThinQ (lg_thinq)                      status, time left, start / stop / power
- *   SmartThinQ LGE Sensors (smartthinq_sensors)  cycle, cycle choice, temperatures, wake up
+ * Reads and controls the machine through Home Assistant's official LG ThinQ integration (lg_thinq).
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.2.0";
+const VERSION = "2.0.0";
 
 const DEFAULTS = {
   name: "WashTower",
   show_header: true,
   fill_seconds: 90,
   drain_seconds: 60,
-  start_with: "smartthinq", // or "lg_thinq"
+  confirm_start: true, // LG ThinQ's start can run the default cycle, so ask for a second tap
   washer: {
     status: "sensor.washer_current_status",
     remaining: "sensor.washer_remaining_time",
     total: "sensor.washer_total_time",
     operation: "select.washer_operation",
-    device: "sensor.laundry_washer",
-    course: "sensor.laundry_washer_current_course",
-    run_state: "sensor.laundry_washer_run_state",
-    completed: "binary_sensor.laundry_washer_run_completed",
   },
   dryer: {
     status: "sensor.laundry_dryer_current_status",
     remaining: "sensor.laundry_dryer_remaining_time",
     total: "sensor.laundry_dryer_total_time",
     operation: "select.laundry_dryer_operation",
-    device: "sensor.laundry_washtower",
-    course: "sensor.laundry_washtower_current_course",
-    run_state: "sensor.laundry_washtower_run_state",
-    completed: "binary_sensor.laundry_washtower_run_completed",
   },
 };
 const SIDES = ["dryer", "washer"];
 const TITLE = { washer: "Washer", dryer: "Dryer" };
-const CURRENT_COURSE = "Current course"; // SmartThinQ's "leave the dial alone" option
+const WARM = "#f5832a";
+const COOL = "#3fa9d6";
 const RUNNING = ["detect", "fill", "wash", "rinse", "drain", "spin", "dry", "cool", "care"];
 
 /* ---------- reading state ---------- */
 
 const missing = (s) => !s || s.state === "unavailable" || s.state === "unknown";
 const clean = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const isBlank = (v) => ["", "none", "unknown", "unavailable", "n a", "off", "not selected"].includes(clean(v));
-
-/** Turn any LG status, from either integration, into one animation phase. */
+/** Turn an LG ThinQ status into one animation phase. */
 function phaseOf(raw, side) {
   const s = clean(raw).replace(/^state /, "");
   if (["", "off", "power off", "sleep", "none", "unknown", "unavailable"].includes(s)) return "off";
@@ -91,41 +80,12 @@ function humanMinutes(m) {
   return h ? (r ? `${h} h ${r} min` : `${h} h`) : `${n} min`;
 }
 
-/** Extra readings from the SmartThinQ main sensor, for the details sheet. */
-const DETAILS = [
-  ["water_temp", "Water temperature"], ["spin_speed", "Spin speed"], ["rinse_mode", "Rinse"],
-  ["temp_control", "Drying temperature"], ["dry_level", "Dry level"], ["door_open", "Door open"], ["door_lock", "Door locked"],
-  ["child_lock", "Child lock"], ["steam", "Steam"], ["turbo_wash", "TurboWash"], ["pre_wash", "Pre-wash"], ["anti_crease", "Wrinkle care"],
-  ["crease_care", "Wrinkle care"], ["damp_dry_beep", "Damp dry beep"], ["detergent_low", "Detergent low"], ["softener_low", "Softener low"],
-  ["tubclean_count", "Cycles since tub clean"],
-];
-
-/** Heat 1 to 5, from the dryer's temperature setting, else from the cycle name. */
-function heatLevel(temp, course) {
-  const t = clean(temp);
-  if (/ultra low|extra low|very low|air|no heat/.test(t)) return 1;
-  if (/(mid|medium) low/.test(t)) return 2;
-  if (/(mid|medium) high/.test(t)) return 4;
-  if (/\blow\b/.test(t)) return 1; // LG's five settings run Low, Medium Low, Medium, Medium High, High
-  if (/\bmid|medium|normal/.test(t)) return 3;
-  if (/high|hot/.test(t)) return 5;
-  const c = clean(course);
-  if (/air/.test(c)) return 1;
-  if (/delicate|wool|gentle|lingerie/.test(c)) return 2;
-  if (/towel|heavy|sanitary|jean|antibac|bedding/.test(c)) return 5;
-  return 3;
-}
-
-/** LG throttles the unofficial API that SmartThinQ uses, and answers with this text when it does. */
-const isBlocked = (err) => /official api|native api|smartsolution/i.test(err?.message ?? "");
-
 /* ---------- drawing ---------- */
 
 const ICON = {
   power: '<path d="M12 3v8"/><path d="M6.6 6.6a7.6 7.6 0 1 0 10.8 0"/>',
   play: '<path d="M8 5.2v13.6l11-6.8z"/>',
   pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
-  chevron: '<path d="m7 10 5 5 5-5"/>',
   clock: '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -224,25 +184,17 @@ function washerArt() {
 
 function dryerArt() {
   const cy = CY.dryer;
-  const waves = [0, -16, 16, -32, 32]
-    .map((dx, i) => {
-      const h = Math.abs(dx) > 20 ? 26 : 38;
-      const q = h / 4;
-      return `<path class="h${i + 1}" style="animation-delay:-${i * 0.37}s" d="M${CX + dx} ${cy + h}q-7 ${-q} 0 ${-2 * q}t0 ${-2 * q}t0 ${-2 * q}t0 ${-2 * q}"/>`;
-    })
-    .join("");
-  const dots = [0, 1, 2, 3, 4]
-    .map((i) => `<circle class="d${i + 1}" cx="${CX - 20 + i * 10}" cy="171" r="2.6"/>`)
+  const waves = [0, -16, 16]
+    .map((dx, i) => `<path style="animation-delay:-${i * 0.37}s" d="M${CX + dx} ${cy + 38}q-7 -9.5 0 -19t0 -19t0 -19t0 -19"/>`)
     .join("");
   return `
-  <g class="unit dryer" data-side="dryer" data-phase="off" data-heat="0">
+  <g class="unit dryer" data-side="dryer" data-phase="off">
     <g clip-path="url(#wt-dryer)">
       ${drum(cy)}
       <g class="heat">${waves}</g>
       <g class="bob">${clothes(cy)}</g>
     </g>
     ${door(cy)}${glyphs(cy)}
-    <g class="dots">${dots}</g>
   </g>`;
 }
 
@@ -312,7 +264,7 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 [aria-disabled=true]{opacity:.5}
 .busy .act{animation:pulse 1.1s ease-in-out infinite}
 .panel.washer{--tone:var(--wt-water)}
-.panel.dryer{--tone:var(--heat,#f58a2c)}
+.panel.dryer{--tone:var(--heat,#f5832a)}
 .sheet{position:absolute;inset:8px;display:flex;flex-direction:column;background:var(--wt-pill);border-radius:calc(var(--wt-r) - 6px);padding:8px;z-index:2;box-shadow:0 6px 24px rgba(0,0,0,.18)}
 .sheet[hidden]{display:none}
 .sheet header{display:flex;align-items:center;justify-content:space-between;padding:0 0 6px 12px;font-size:15px;font-weight:600}
@@ -340,7 +292,6 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .glyph{stroke-width:4.5;opacity:0;transition:opacity .5s}
 .glow{fill:none;stroke-width:7;stroke:transparent;transition:stroke .8s}
 .led{fill:currentColor;opacity:.25;transition:opacity .4s}
-.dots circle{fill:currentColor;opacity:.18;transition:fill .5s,opacity .5s}
 .speed,.fling,.stream,.shower,.bubbles,.swirl,.outflow,.heat,.clothes{opacity:0;transition:opacity .8s}
 .washer .clothes,.dryer .clothes{opacity:0}
 .stream,.shower,.fling,.swirl,.outflow{stroke:var(--wt-water)}
@@ -389,13 +340,11 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .unit:is([data-phase=dry],[data-phase=cool]) :is(.drum,.clothes){animation:turn 3.4s linear infinite}
 
 .unit:is([data-phase=dry],[data-phase=cool]) .heat{opacity:1}
-.heat{stroke:var(--heat,#f58a2c);stroke-width:2.2}
-.heat path{stroke-dasharray:22 14;display:none}
+.heat{stroke:var(--heat,#f5832a);stroke-width:2.2}
+.heat path{stroke-dasharray:22 14}
 .unit:is([data-phase=dry],[data-phase=cool]) .heat path{animation:lift 1.6s linear infinite}
 .unit[data-phase=cool] .heat path{animation-duration:2.6s}
-.unit:is([data-phase=dry],[data-phase=cool]) .glow{stroke:color-mix(in srgb,var(--heat,#f58a2c) var(--glow,35%),transparent);animation:breathe 2.8s ease-in-out infinite}
-[data-heat="1"] .h1,[data-heat="2"] :is(.h2,.h3),[data-heat="3"] :is(.h1,.h2,.h3),[data-heat="4"] :is(.h2,.h3,.h4,.h5),[data-heat="5"] .heat path{display:inline}
-[data-heat="1"] .d1,[data-heat="2"] :is(.d1,.d2),[data-heat="3"] :is(.d1,.d2,.d3),[data-heat="4"] :is(.d1,.d2,.d3,.d4),[data-heat="5"] .dots circle{fill:var(--heat);opacity:1}
+.unit:is([data-phase=dry],[data-phase=cool]) .glow{stroke:color-mix(in srgb,var(--heat,#f5832a) 42%,transparent);animation:breathe 2.8s ease-in-out infinite}
 
 @keyframes turn{to{transform:rotate(360deg)}}
 @keyframes rock{0%,100%{transform:rotate(-70deg)}45%,50%{transform:rotate(150deg)}}
@@ -414,24 +363,16 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
 `;
 
-const HEAT = ["", "#f2b632", "#f59f2e", "#f5832a", "#ee6029", "#e33f2c"];
-const COOL = "#3fa9d6";
-
 /* ---------- card ---------- */
 
 class WashTowerCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._picked = {};
     this._busy = {};
     this._hint = {};
     this._confirm = {};
     this._confirmStart = {};
-    this._syncing = {};
-    this._syncGap = 28000; // SmartThinQ answers from its own cache for 25 seconds after any LG request
-    this._syncAt = 0;
-    this._syncDone = {};
     this._levels = {};
   }
 
@@ -447,7 +388,6 @@ class WashTowerCard extends HTMLElement {
       title,
       schema: [
         ent("status", "sensor"), ent("remaining", "sensor"), ent("total", "sensor"), ent("operation", "select"),
-        ent("device", "sensor"), ent("course", "sensor"), ent("run_state", "sensor"), ent("completed", "binary_sensor"),
       ],
     });
     const labels = {
@@ -455,15 +395,11 @@ class WashTowerCard extends HTMLElement {
       show_header: "Show header",
       fill_seconds: "Fill animation (seconds)",
       drain_seconds: "Drain animation (seconds)",
-      start_with: "Start and resume through",
-      status: "Status (LG ThinQ)",
-      remaining: "Remaining time (LG ThinQ)",
-      total: "Total time (LG ThinQ)",
-      operation: "Operation (LG ThinQ)",
-      device: "Main sensor (SmartThinQ)",
-      course: "Current course (SmartThinQ)",
-      run_state: "Run state (SmartThinQ)",
-      completed: "Run completed (SmartThinQ)",
+      confirm_start: "Ask before starting (LG may run its default cycle)",
+      status: "Status",
+      remaining: "Remaining time",
+      total: "Total time",
+      operation: "Operation",
     };
     return {
       schema: [
@@ -471,10 +407,7 @@ class WashTowerCard extends HTMLElement {
         { name: "show_header", selector: { boolean: {} } },
         { name: "fill_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
         { name: "drain_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
-        { name: "start_with", selector: { select: { mode: "dropdown", options: [
-          { value: "smartthinq", label: "SmartThinQ first (keeps your cycle)" },
-          { value: "lg_thinq", label: "LG ThinQ (faster, may run the default cycle)" },
-        ] } } },
+        { name: "confirm_start", selector: { boolean: {} } },
         side("washer", "Washer entities"),
         side("dryer", "Dryer entities"),
       ],
@@ -528,137 +461,77 @@ class WashTowerCard extends HTMLElement {
     return this._hass?.states[id];
   }
 
-  /** Find a companion entity on the same device, so extras work without being configured. */
-  _sibling(side, anchorId, domain, test) {
+  /** Find a companion entity on the same LG ThinQ device, so extras work without being configured. */
+  _sibling(side, domain, key) {
     const reg = this._hass?.entities;
-    const device = reg?.[anchorId]?.device_id;
+    const { washer, dryer, [side]: own } = this._config;
+    const device = reg?.[own.status]?.device_id;
     if (!device) return undefined;
-    const c = this._config;
-    const key = anchorId === c[side].operation || anchorId === c[side].status ? "status" : "device";
-    const shared = reg[c.washer[key]]?.device_id === reg[c.dryer[key]]?.device_id;
-    return Object.keys(reg).find(
+    const shared = reg[washer.status]?.device_id === reg[dryer.status]?.device_id;
+    return this._state(Object.keys(reg).find(
       (id) =>
         reg[id].device_id === device &&
         id.startsWith(`${domain}.`) &&
-        test(id, reg[id]) &&
+        key.test(reg[id].translation_key ?? "") &&
         (!shared || id.includes(side))
-    );
+    ));
   }
 
   _model(side) {
     const c = this._config[side];
     const status = this._state(c.status);
-    const runState = this._state(c.run_state);
-    const device = this._state(c.device);
-    const attrs = {};
-    for (const [k, v] of Object.entries(device?.attributes ?? {})) attrs[clean(k).replace(/ /g, "_")] = v;
-
-    // LG ThinQ is pushed, so it leads. SmartThinQ fills the gaps and sharpens a plain "Running".
-    const smartRaw = !missing(runState) ? runState.state : attrs.run_state;
-    const smartPhase = phaseOf(smartRaw, side);
-    let phase = missing(status) ? smartPhase : phaseOf(status.state, side);
-    let source = missing(status) ? runState : status;
-    let label = missing(status) ? smartRaw : this._hass.formatEntityState?.(status) ?? status.state;
-    if (clean(status?.state) === "running" && RUNNING.includes(smartPhase)) {
-      phase = smartPhase;
-      source = runState ?? status;
-      label = smartRaw;
-    }
-    const offline = missing(status) && missing(runState) && missing(device);
+    const offline = missing(status);
+    const since = status ? Date.parse(status.last_changed) : NaN;
+    let phase = phaseOf(status?.state, side);
+    // The dryer has no "drying" status of its own, only a plain "running" beside cooling and wrinkle care.
+    const drying = side === "dryer" && clean(status?.state) === "running";
+    const label = offline ? "" : drying ? "Drying" : this._hass.formatEntityState?.(status) ?? status.state;
     const machineOff = phase === "off";
-    const finished = this._state(c.completed)?.state === "on" && ["off", "standby"].includes(phase);
-    if (finished) phase = "done";
+
+    // The machine often switches itself off right after a load. LG's notice still tells that it finished.
+    const notice = this._sibling(side, "event", /^notification$/);
+    const at = missing(notice) ? NaN : Date.parse(notice.state);
+    const finished = notice?.attributes.event_type === (side === "dryer" ? "drying_is_complete" : "washing_is_complete");
+    if (machineOff && !offline && finished && at > since - 15 * 60e3 && Date.now() - at < 12 * 3600e3) phase = "done";
 
     const running = RUNNING.includes(phase);
+    const read = (e) => (missing(e) ? null : minutes(e.state, e.attributes.unit_of_measurement));
+    const remaining = this._state(c.remaining);
+    const totalTime = this._state(c.total);
     const timed = running || phase === "paused";
-    const remainE = this._state(c.remaining);
-    const totalE = this._state(c.total);
-    let left = null;
-    let total = null;
-    if (timed) {
-      if (!missing(remainE)) left = minutes(remainE.state, remainE.attributes.unit_of_measurement);
-      if (left === null) left = minutes(attrs.remain_time);
-      if (!missing(totalE)) total = minutes(totalE.state, totalE.attributes.unit_of_measurement);
-      if (!total) total = minutes(attrs.initial_time);
-    }
+    const left = timed ? read(remaining) : null;
+    const total = timed ? read(totalTime) : null;
     const progress = left !== null && total ? Math.min(1, Math.max(0, 1 - left / total)) : 0;
 
-    // While a load runs, SmartThinQ can report "Not Selected". Use what this card sent when it started the load.
-    const sent = this._recall(side, timed);
-    if (sent) for (const k of ["temp_control", "dry_level", "water_temp", "spin_speed"]) if (isBlank(attrs[k]) && sent[k]) attrs[k] = sent[k];
-
-    const courseE = this._state(c.course);
-    const selectId = this._sibling(side, c.device, "select", (id) => id.endsWith("_course_selection"));
-    const select = this._state(selectId);
-    const course = [courseE?.state, attrs.current_course, sent?.course].find((v) => !isBlank(v)) ?? "";
-    const options = (select?.attributes.options ?? c.courses ?? []).filter((o) => o !== CURRENT_COURSE);
-    let picked = this._picked[side];
-    if (select && !missing(select)) picked = select.state === CURRENT_COURSE ? undefined : select.state;
-    if (running || machineOff) picked = undefined;
-
     // Remote Start has to be armed on the machine itself. null means LG does not say.
-    // LG ThinQ is pushed, so when it answers, a late SmartThinQ reading doesn't count.
-    const lgRemote = this._state(this._sibling(side, c.status, "binary_sensor", (id, e) => /^remote_control_enabled/.test(e.translation_key ?? "")));
-    const smartRemote = this._state(this._sibling(side, c.device, "binary_sensor", (id) => id.endsWith("_remote_start")));
-    const armedByLg = !missing(lgRemote);
-    const remote = armedByLg ? [lgRemote.state] : [smartRemote?.state, attrs.remote_start].map(clean);
-    const armed = remote.includes("on") ? true : remote.includes("off") ? false : null;
+    const remote = this._sibling(side, "binary_sensor", /^remote_control_enabled/);
+    const armed = missing(remote) ? null : remote.state === "on";
 
-    const opE = this._state(c.operation);
+    const operation = this._state(c.operation);
     const ops = {};
-    if (opE && opE.state !== "unavailable")
-      for (const o of opE.attributes.options ?? []) ops[clean(o).replace(/ /g, "_")] = o;
+    if (operation && operation.state !== "unavailable")
+      for (const o of operation.attributes.options ?? []) ops[clean(o).replace(/ /g, "_")] = o;
 
-    const switchId = this._sibling(side, c.device, "switch", (id) => id.endsWith("_power"));
-    const pauseId = this._sibling(side, c.device, "button", (id) => id.endsWith("_pause"));
+    const starts = this._sibling(side, "number", /^relative_hour_to_start/);
+    const stops = this._sibling(side, "number", /^relative_hour_to_stop/);
+    const timer = [starts, stops].find((e) => e && e.state !== "unavailable");
+    const delay = timer && { entity: timer, ends: timer === stops, hours: Number(timer.state) || 0 };
+    const due = this._sibling(side, "sensor", timer && timer === stops ? /^relative_to_stop/ : /^relative_to_start/);
+    const dueAt = phase === "delay" && !missing(due) ? Date.parse(due.state) : NaN;
 
-    // SmartThinQ polls every few minutes, so it can lag behind the machine and LG ThinQ.
-    // Its cycle select only opens before a start, so a pause is judged by its own run state.
-    const smartReady = phase === "paused"
-      ? smartPhase === "paused" && clean(attrs.remote_start) !== "off"
-      : selectId ? !missing(select) : !missing(device) && clean(attrs.remote_start) === "on";
+    const cycles = this._sibling(side, "sensor", /^cycle_count/);
+    const today = this._sibling(side, "sensor", /^energy_usage_today/);
+    const month = this._sibling(side, "sensor", /^energy_usage_this_month/);
+    const lastError = this._sibling(side, "event", /^error$/);
+    const fault = phase === "error" && !missing(lastError) && Date.parse(lastError.state) > since - 15 * 60e3 ? lastError : undefined;
 
-    const timer = (kind) => this._state(this._sibling(side, c.status, "number", (id, e) => new RegExp(`^relative_hour_to_${kind}`).test(e.translation_key ?? "")));
-    const starts = timer("start");
-    const stops = timer("stop");
-    const delayE = [starts, stops].find((e) => e && e.state !== "unavailable");
-    const delay = delayE && { entity: delayE, ends: delayE === stops, hours: Number(delayE.state) || 0 };
-    const cycles = this._state(this._sibling(side, c.status, "sensor", (id, e) => /^cycle_count/.test(e.translation_key ?? "")));
-
-    const base = { side, c, smartReady, smartRaw, armedByLg, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
-      select, selectId, picked, armed, ops, opE, device, since: source ? Date.parse(source.last_changed) : NaN,
-      power: this._state(switchId), switchId, pauseBtn: this._state(pauseId), pauseId };
+    const base = { side, c, phase, label, offline, machineOff, running, since, left, total, progress, armed, ops, delay, dueAt, cycles, today, month, notice, fault };
     return { ...base, ...this._visual(base) };
-  }
-
-  _memoryKey(side) {
-    return `washtower-card:${this._config[side].device}`;
-  }
-
-  _remember(side, data) {
-    try {
-      localStorage.setItem(this._memoryKey(side), JSON.stringify({ ...data, at: Date.now() }));
-    } catch { /* storage can be blocked, and the card works without it */ }
-  }
-
-  /** What was sent for the load that is running now, if this browser started it. */
-  _recall(side, active) {
-    try {
-      const data = JSON.parse(localStorage.getItem(this._memoryKey(side)));
-      if (!data) return null;
-      const age = Date.now() - data.at;
-      if (active && age < 8 * 3600e3) return data;
-      if (age > 180e3) localStorage.removeItem(this._memoryKey(side)); // leave time for LG to report the start
-    } catch { /* same as above */ }
-    return null;
   }
 
   /** LG reports "Washing" and "Spinning" but not the fill or drain itself, so those open each stage. */
   _visual(m) {
-    if (m.side === "dryer") {
-      const heat = m.phase === "dry" ? heatLevel(m.attrs.temp_control, m.course) : m.phase === "cool" ? 2 : 0;
-      return { look: m.phase, heat };
-    }
+    if (m.side === "dryer") return { look: m.phase };
     const { fill_seconds: fillS, drain_seconds: drainS } = this._config;
     const age = Number.isNaN(m.since) ? Infinity : Math.max(0, (Date.now() - m.since) / 1000);
     const full = m.phase === "rinse" ? 45 : 58;
@@ -683,27 +556,13 @@ class WashTowerCard extends HTMLElement {
     this._render();
   }
 
-  /** Send one command. Resolves to undefined when it worked, otherwise to the error. */
-  async _send(domain, service, data) {
-    const attempt = () => this._hass.callService(domain, service, data, undefined, false);
-    try {
-      await attempt();
-      return undefined;
-    } catch (err) {
-      if (!isBlocked(err)) return err ?? new Error("Unknown error");
-    }
-    // SmartThinQ takes a new client ID after a refusal, so one retry often works. More would risk a 24 hour block.
-    await new Promise((done) => setTimeout(done, 2500));
-    try {
-      await attempt();
-      return undefined;
-    } catch (err) {
-      return err ?? new Error("Unknown error");
-    }
+  /** Send one option of LG ThinQ's operation select, such as start or power_off. */
+  _operate(m, option, failed) {
+    return this._call(m.side, "select", "select_option", { entity_id: m.c.operation, option }, failed);
   }
 
-  /** Try commands in order until one works. `failed` replaces the raw error when LG blocks the last one. */
-  async _call(side, commands, failed) {
+  /** Send a command. `failed` replaces the raw error when there is better advice to give. */
+  async _call(side, domain, service, data, failed) {
     const before = this._model(side);
     clearTimeout(this._busy[side]?.timer);
     this._busy[side] = {
@@ -711,66 +570,15 @@ class WashTowerCard extends HTMLElement {
       timer: setTimeout(() => { delete this._busy[side]; this._render(); }, 25000),
     };
     this._render();
-    let error;
-    for (const command of commands) {
-      error = await this._send(...command);
-      if (!error) return true;
+    try {
+      await this._hass.callService(domain, service, data, undefined, false);
+      return true;
+    } catch (err) {
+      clearTimeout(this._busy[side]?.timer);
+      delete this._busy[side];
+      this._say(side, failed ?? (err?.message || "LG refused that command. Use the machine."), 9000);
+      return false;
     }
-    clearTimeout(this._busy[side]?.timer);
-    delete this._busy[side];
-    this._say(side, isBlocked(error) || !error?.message ? failed ?? "LG refused that command. Use the machine." : error.message, 9000);
-    return false;
-  }
-
-  _operation(m, option) {
-    return ["select", "select_option", { entity_id: m.c.operation, option }];
-  }
-
-  _operate(m, option) {
-    return this._call(m.side, [this._operation(m, option)]);
-  }
-
-  /**
-   * Ask SmartThinQ for a fresh reading. One LG request covers both units, and a request made within
-   * 25 seconds of the last one silently returns old data, so a second one follows once that has passed.
-   */
-  async _sync(side, quiet = false) {
-    const say = (text) => quiet || this._say(side, text, 90000);
-    const ready = () => this._model(side).smartReady;
-    const first = this._model(side);
-    if (first.smartReady || missing(first.device) || Date.now() - (this._syncDone[side] ?? 0) < 60000) return first;
-    const ids = SIDES.map((x) => this._config[x].device).filter((id) => !missing(this._hass.states[id]));
-    const until = async (time) => {
-      while (Date.now() < time && !ready() && this.isConnected) await new Promise((done) => setTimeout(done, 400));
-    };
-    this._syncing[side] = true;
-    say("Checking with SmartThinQ…");
-    for (let i = 0; i < 2 && !ready() && this.isConnected; i++) {
-      if (Date.now() - this._syncAt < this._syncGap) {
-        say("Still checking. This can take 30 seconds…");
-        await until(this._syncAt + this._syncGap);
-        if (ready() || !this.isConnected) break;
-      }
-      this._syncAt = Date.now();
-      if (await this._send("homeassistant", "update_entity", { entity_id: ids })) break;
-      await until(Date.now() + 6000);
-    }
-    this._syncing[side] = false;
-    if (!quiet) {
-      clearTimeout(this._hint[side]?.timer);
-      delete this._hint[side];
-    }
-    if (!ready()) this._syncDone[side] = Date.now();
-    this._render();
-    return this._model(side);
-  }
-
-  /** Say what SmartThinQ itself sees, because that is what decides whether a cycle can be sent. */
-  _behind(m) {
-    if (missing(m.device)) return "SmartThinQ has lost contact with LG. LG may be blocking it.";
-    if (clean(m.device.state) === "off") return `SmartThinQ still shows the ${m.side} as off. LG may be slow or blocking it.`;
-    if (clean(m.attrs.remote_start) !== "on") return `SmartThinQ still shows Remote Start off on the ${m.side}. Try again in a few minutes.`;
-    return `SmartThinQ sees the ${m.side} as "${String(m.smartRaw ?? "unknown").replace(/_/g, " ")}", so it won't take a cycle yet.`;
   }
 
   _armHint(m) {
@@ -780,15 +588,12 @@ class WashTowerCard extends HTMLElement {
   _onPower(side) {
     if (this._busy[side]) return undefined;
     const m = this._model(side);
-    const name = side;
-    if (m.offline) return this._say(side, `The ${name} is offline.`);
+    if (m.offline) return this._say(side, `The ${side} is offline.`);
     if (m.machineOff) {
-      const press = `LG won't wake it. Press power on the ${name}.`;
-      const wake = m.ops.wake_up ?? m.ops.power_on;
-      const commands = wake ? [this._operation(m, wake)] : []; // official integration first
-      if (m.power?.state === "off") commands.push(["switch", "turn_on", { entity_id: m.switchId }]);
-      else if (!m.switchId && !missing(m.device)) commands.push(["smartthinq_sensors", "wake_up", { entity_id: m.c.device }]);
-      return commands.length ? this._call(side, commands, press) : this._say(side, press);
+      const press = `LG won't turn it on. Press power on the ${side}.`;
+      const { wake_up: wake, power_on: start } = m.ops;
+      const option = /sleep/.test(clean(this._hass.states[m.c.status].state)) ? wake ?? start : start ?? wake;
+      return option ? this._operate(m, option, press) : this._say(side, press);
     }
     // Powering off also clears Remote Start, which can only be set again at the machine.
     const active = m.running || m.phase === "paused";
@@ -798,87 +603,28 @@ class WashTowerCard extends HTMLElement {
     }
     delete this._confirm[side];
     if (m.ops.power_off) return this._operate(m, m.ops.power_off);
-    if (m.power?.state === "on") return this._call(side, [["switch", "turn_off", { entity_id: m.switchId }]]);
-    return this._say(side, `LG does not offer power off for this ${name}.`);
+    return this._say(side, `LG does not offer power off for this ${side}.`);
   }
 
-  async _onAction(side) {
-    const confirmed = this._confirmStart[side] > Date.now();
-    if (this._busy[side] || (this._syncing[side] && !confirmed)) return undefined;
-    let m = this._model(side);
+  _onAction(side) {
+    if (this._busy[side]) return undefined;
+    const m = this._model(side);
     if (m.offline) return this._say(side, `The ${side} is offline.`);
     if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
     if (m.phase === "error") return this._say(side, `Clear the error on the ${side} first.`);
-    if (m.running) {
-      const stop = m.ops.stop ?? m.ops.pause;
-      if (stop) return this._operate(m, stop);
-      if (m.pauseBtn && m.pauseBtn.state !== "unavailable") return this._call(side, [["button", "press", { entity_id: m.pauseId }]]);
-      return this._say(side, m.armed === false ? this._armHint(m) : `LG does not offer pause for this ${side}.`);
-    }
+    if (m.running) return m.ops.stop ? this._operate(m, m.ops.stop) : this._say(side, `LG does not offer pause for this ${side}.`);
+    if (m.armed === false) return this._say(side, this._armHint(m));
+    const verb = m.phase === "paused" ? "Resume" : "Start";
+    if (!m.ops.start) return this._say(side, `LG won't start it from here. Press Start on the ${side}.`);
 
     // LG ThinQ's start, and resume, can swap the cycle for the default one (home-assistant/core#172035).
-    // SmartThinQ sends the cycle along, so it goes first, and LG ThinQ needs a second tap.
-    const official = m.ops.start && !m.picked;
-    if (official && (confirmed || this._config.start_with === "lg_thinq")) {
-      delete this._confirmStart[side];
-      return m.armed === false && m.armedByLg ? this._say(side, this._armHint(m)) : this._operate(m, m.ops.start);
+    if (this._config.confirm_start !== false && !(this._confirmStart[side] > Date.now())) {
+      this._say(side, `LG may run its default cycle, not yours. Tap ${verb} again to go ahead.`, 9000);
+      this._confirmStart[side] = Date.now() + 9000;
+      return undefined;
     }
-    if (official && !m.smartReady) return this._startWithout(m);
-    m = await this._sync(side);
-    if (m.running || m.machineOff || !this.isConnected) return undefined; // changed while syncing
-    if (m.armed === false) return this._say(side, this._armHint(m));
-    const picked = m.picked;
-    if (m.smartReady || (picked && !missing(m.device))) {
-      const data = { entity_id: m.c.device };
-      if (picked) data.course = picked;
-      const failed = picked ? `LG blocked the cycle choice. Set it and start on the ${side}.` : undefined;
-      const { temp_control, dry_level, water_temp, spin_speed } = m.attrs;
-      const known = Object.fromEntries(Object.entries({ temp_control, dry_level, water_temp, spin_speed }).filter(([, v]) => !isBlank(v)));
-      const sent = await this._call(side, [["smartthinq_sensors", "remote_start", data]], failed);
-      // A newly picked cycle brings its own settings, so only its name is certain.
-      if (sent && m.phase !== "paused") this._remember(side, picked ? { course: picked } : { course: m.course, ...known });
-      if (sent || picked) {
-        delete this._picked[side];
-        // Drop the choice after a failure, so the card never shows a cycle that will not run.
-        if (!sent && !missing(m.select))
-          await this._send("select", "select_option", { entity_id: m.selectId, option: CURRENT_COURSE });
-        return undefined;
-      }
-    }
-    if (!m.ops.start) return this._say(side, `LG won't start it from here. Press Start on the ${side}.`);
-    return this._warnStart(m, "", 9000);
-  }
-
-  _warnStart(m, lead, ms) {
-    const verb = m.phase === "paused" ? "Resume" : "Start";
-    this._say(m.side, `${lead}${verb} may run the default cycle. Tap ${verb} again to go ahead.`, ms);
-    this._confirmStart[m.side] = Date.now() + ms;
-  }
-
-  /** SmartThinQ is behind. Offer LG ThinQ right away, and catch up in the background. */
-  async _startWithout(m) {
-    const { side } = m;
-    if (m.armed === false && (m.armedByLg || (await this._sync(side)).armed === false)) return this._say(side, this._armHint(m));
-    this._warnStart(m, "SmartThinQ is behind, so ", 36000);
-    const now = await this._sync(side, true);
-    if (now.smartReady && this._confirmStart[side] && !this._busy[side])
-      this._say(side, `SmartThinQ is ready. Tap ${now.phase === "paused" ? "Resume" : "Start"} to use your cycle.`, 9000);
-    return undefined;
-  }
-
-  async _onCycle(side) {
-    if (this._syncing[side]) return undefined;
-    let m = this._model(side);
-    if (m.running) return this._say(side, "The cycle can't change while it is running.");
-    if (m.phase === "paused") return this._say(side, "The cycle can't change once it has started.");
-    if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
-    if (!m.options.length) return this._say(side, "No cycle list from SmartThinQ yet.");
-    m = await this._sync(side);
-    if (m.running || m.machineOff || !this.isConnected) return undefined; // changed while syncing
-    if (m.select && !m.smartReady)
-      return this._say(side, m.armed === false ? this._armHint(m) : this._behind(m), 9000);
-    if (m.armed === false) return this._say(side, this._armHint(m));
-    return this._openSheet(m);
+    delete this._confirmStart[side];
+    return this._operate(m, m.ops.start);
   }
 
   _showSheet(title, note, nodes, opener) {
@@ -906,12 +652,6 @@ class WashTowerCard extends HTMLElement {
     return b;
   }
 
-  _openSheet(m) {
-    const current = clean(m.picked ?? m.course);
-    const nodes = m.options.map((o) => this._option(o.replace(/_/g, " "), clean(o) === current, () => this._pick(m.side, o)));
-    this._showSheet(`${TITLE[m.side]} cycle`, "", nodes, this._el[m.side].cycle);
-  }
-
   _onDelay(side) {
     const m = this._model(side);
     if (!m.delay) return undefined;
@@ -932,7 +672,7 @@ class WashTowerCard extends HTMLElement {
     const m = this._model(side);
     if (!m.delay) return;
     const id = m.delay.entity.entity_id;
-    const sent = await this._call(side, [["number", "set_value", { entity_id: id, value }]]);
+    const sent = await this._call(side, "number", "set_value", { entity_id: id, value });
     clearTimeout(this._busy[side]?.timer); // a timer does not change the status, so nothing else would clear this
     delete this._busy[side];
     if (sent) this._say(side, value ? `Delay sent: ${value} h. Check the display.` : "Delay cleared.", 6000);
@@ -940,28 +680,17 @@ class WashTowerCard extends HTMLElement {
 
   _onInfo(side) {
     const m = this._model(side);
-    const onOff = (v) => ({ on: "Yes", off: "No" })[clean(v)] ?? String(v).replace(/_/g, " ");
-    const seen = new Set();
-    const rows = [["Status", this._label(m)], ["Cycle", (m.picked ?? m.course).replace(/_/g, " ")]];
+    const rows = [["Status", this._label(m)]];
     if (m.left) rows.push(["Time left", humanMinutes(m.left)], ["Finishes at", this._finish(m)]);
     if (m.total) rows.push(["Total time", humanMinutes(m.total)]);
     if (m.armed !== null && !m.offline) rows.push(["Remote Start", m.armed ? "On" : "Off"]);
-    if (m.phase === "error" && !isBlank(m.attrs.error_message)) rows.push(["Error", m.attrs.error_message]);
-    for (const [key, name] of DETAILS) {
-      const v = m.attrs[key];
-      const empty = v === undefined || v === null || (clean(v) !== "off" && isBlank(v));
-      if (empty || seen.has(name)) continue;
-      seen.add(name);
-      rows.push([name, onOff(v)]);
-    }
-    if (m.device) {
-      const off = clean(m.device.state) === "off";
-      const seen = missing(m.device) ? "Unavailable" : off ? "Off" : `${isBlank(m.smartRaw) ? "On" : onOff(m.smartRaw)}, Remote Start ${clean(m.attrs.remote_start) === "on" ? "on" : "off"}`;
-      rows.push(["SmartThinQ sees", seen]);
-      const at = Date.parse(m.device.last_updated);
-      if (!Number.isNaN(at)) rows.push(["SmartThinQ last changed", this._clock(at)]);
-    }
+    if (m.fault) rows.push(["Error", this._eventText(m.fault)]);
+    if (m.dueAt) rows.push([m.delay?.ends ? "Finishes at" : "Starts at", this._clock(m.dueAt)]);
+    if (m.delay?.hours) rows.push([m.delay.ends ? "Finishes in" : "Starts in", `${m.delay.hours} h`]);
+    if (!missing(m.today)) rows.push(["Energy today", this._energy(m.today)]);
+    if (!missing(m.month)) rows.push(["Energy this month", this._energy(m.month)]);
     if (!missing(m.cycles)) rows.push(["Cycles run", m.cycles.state]);
+    if (!missing(m.notice)) rows.push(["Last notice", `${this._eventText(m.notice)}, ${this._clock(m.notice.state, true)}`]);
     const dl = document.createElement("dl");
     for (const [name, value] of rows.filter(([, v]) => v)) {
       const row = document.createElement("div");
@@ -977,13 +706,29 @@ class WashTowerCard extends HTMLElement {
     this._showSheet(TITLE[side], "", [dl, more], this._el[side].info);
   }
 
+  /** The last event of an event entity, in words. */
+  _eventText(entity) {
+    const type = entity?.attributes.event_type;
+    if (!type) return "";
+    const text = this._hass.formatEntityAttributeValue?.(entity, "event_type") ?? type;
+    return text === type ? (type[0].toUpperCase() + type.slice(1)).replace(/_/g, " ") : text;
+  }
+
+  _energy(entity) {
+    const value = Number(entity.state);
+    if (Number.isNaN(value)) return entity.state;
+    const unit = entity.attributes.unit_of_measurement ?? "";
+    return unit === "Wh" && value >= 1000 ? `${(value / 1000).toFixed(1)} kWh` : `${Math.round(value * 10) / 10} ${unit}`;
+  }
+
   _finish(m) {
     return this._clock(Date.now() + m.left * 60000);
   }
 
-  _clock(time) {
+  _clock(time, day = false) {
     const { language, time_format: format } = this._hass.locale ?? {};
     const options = { hour: "numeric", minute: "2-digit" };
+    if (day) options.weekday = "short";
     if (format === "12" || format === "24") options.hour12 = format === "12";
     try {
       return new Date(time).toLocaleTimeString(language, options);
@@ -992,24 +737,8 @@ class WashTowerCard extends HTMLElement {
     }
   }
 
-  async _pick(side, option) {
-    this._closeSheet();
-    const m = this._model(side);
-    if (m.select && !missing(m.select)) {
-      const error = await this._send("select", "select_option", { entity_id: m.selectId, option });
-      if (error) {
-        this._say(side, error.message || "LG did not accept that cycle.", 9000);
-        return;
-      }
-    } else {
-      this._picked[side] = option;
-    }
-    this._say(side, "Cycle set. Press Start to run it.", 4000);
-  }
-
   _moreInfo(side) {
-    const c = this._config[side];
-    const entityId = missing(this._hass?.states[c.status]) ? c.device : c.status;
+    const entityId = this._config[side].status;
     this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
   }
 
@@ -1022,8 +751,7 @@ class WashTowerCard extends HTMLElement {
           <button class="info" data-do="info"><span class="t">${TITLE[side]}</span><span class="s ellip"></span><span class="d ellip" role="status"></span></button>
           <button class="round power" data-do="power">${icon("power")}</button>
         </div>
-        <div class="row"><button class="pill cycle" data-do="cycle"><span class="grow ellip"></span>${icon("chevron")}</button><button class="round delay" data-do="delay" hidden>${icon("clock")}</button></div>
-        <button class="pill act" data-do="action"><span class="fill"></span><span class="ic"></span><span class="grow"></span><span class="time"></span></button>
+        <div class="row"><button class="pill act" data-do="action"><span class="fill"></span><span class="ic"></span><span class="grow"></span><span class="time"></span></button><button class="round delay" data-do="delay" hidden>${icon("clock")}</button></div>
       </section>`;
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
       <ha-card>
@@ -1037,9 +765,9 @@ class WashTowerCard extends HTMLElement {
     this._levels = {};
     for (const side of SIDES) {
       const p = $(`[data-panel=${side}]`);
-      this._el[side] = { p, s: $(".s", p), d: $(".d", p), info: $(".info", p), delay: $(".delay", p), power: $(".power", p), cycle: $(".cycle", p), course: $(".cycle .grow", p),
+      this._el[side] = { p, s: $(".s", p), d: $(".d", p), info: $(".info", p), delay: $(".delay", p), power: $(".power", p),
         act: $(".act", p), fill: $(".fill", p), ic: $(".ic", p), verb: $(".act .grow", p), time: $(".time", p), art: $(`.unit.${side}`), led: $(`.led-${side}`) };
-      const run = { info: () => this._onInfo(side), delay: () => this._onDelay(side), power: () => this._onPower(side), cycle: () => this._onCycle(side), action: () => this._onAction(side) };
+      const run = { info: () => this._onInfo(side), delay: () => this._onDelay(side), power: () => this._onPower(side), action: () => this._onAction(side) };
       p.addEventListener("click", (e) => {
         const b = e.target.closest("[data-do]");
         if (b && this._hass) run[b.dataset.do]();
@@ -1089,13 +817,9 @@ class WashTowerCard extends HTMLElement {
     if (m.offline) return "Not responding";
     if (m.machineOff && m.phase !== "done") return "";
     if (m.armed !== null && ["standby", "done"].includes(m.phase) && !m.machineOff) return `Remote Start is ${m.armed ? "on" : "off"}`;
-    const a = m.attrs;
-    const parts = m.side === "washer"
-      ? [!isBlank(a.water_temp) && a.water_temp, !isBlank(a.spin_speed) && `${a.spin_speed} spin`]
-      : [!isBlank(a.temp_control) && `${a.temp_control} heat`, !isBlank(a.dry_level) && `${a.dry_level} dry`];
-    if (m.left && m.running) parts.unshift(`Ends ${this._finish(m)}`);
-    if (clean(a.door_open) === "on") parts.unshift("Door open");
-    return parts.filter(Boolean).join(", ");
+    if (m.phase === "error") return this._eventText(m.fault);
+    if (m.dueAt) return `${m.delay?.ends ? "Ends" : "Starts"} ${this._clock(m.dueAt)}`;
+    return m.left && m.running ? `Ends ${this._finish(m)}` : "";
   }
 
   _paint(m) {
@@ -1111,7 +835,7 @@ class WashTowerCard extends HTMLElement {
     const on = !m.machineOff && !m.offline;
     const canStart = on && m.armed !== false && m.phase !== "error";
 
-    el.p.classList.toggle("busy", Boolean(this._busy[m.side] || this._syncing[m.side]));
+    el.p.classList.toggle("busy", Boolean(this._busy[m.side]));
     el.s.textContent = this._label(m);
     el.d.textContent = hint ?? this._details(m);
     el.d.classList.toggle("hint", Boolean(hint));
@@ -1119,15 +843,12 @@ class WashTowerCard extends HTMLElement {
     el.power.classList.toggle("on", on);
     el.power.setAttribute("aria-label", `Turn ${m.side} ${on ? "off" : "on"}`);
 
-    el.course.textContent = (m.picked ?? m.course).replace(/_/g, " ") || "Cycle";
-    el.cycle.setAttribute("aria-label", `${TITLE[m.side]} cycle: ${m.picked ?? (m.course || "not set")}`);
-    el.cycle.setAttribute("aria-disabled", String(!(canStart && !m.running && m.phase !== "paused" && m.options.length > 0)));
-
-    el.delay.hidden = !m.delay;
+    const early = !m.running && m.phase !== "paused";
+    el.delay.hidden = !m.delay || !early;
     if (m.delay) {
       el.delay.classList.toggle("set", m.delay.hours > 0 && on);
       el.delay.setAttribute("aria-label", `${TITLE[m.side]} delay${m.delay.hours ? `: ${m.delay.hours} hours` : ""}`);
-      el.delay.setAttribute("aria-disabled", String(!canStart || m.running || m.phase === "paused"));
+      el.delay.setAttribute("aria-disabled", String(!canStart));
     }
 
     const verb = m.running ? "Pause" : m.phase === "paused" ? "Resume" : "Start";
@@ -1136,17 +857,15 @@ class WashTowerCard extends HTMLElement {
       el.ic.innerHTML = icon(m.running ? "pause" : "play");
     }
     el.act.setAttribute("aria-disabled", String(m.running ? false : !canStart));
-    el.act.classList.toggle("go", canStart && !m.running && m.phase !== "paused");
+    el.act.classList.toggle("go", canStart && early);
     el.time.textContent = m.left ? humanMinutes(m.left) : "";
     el.fill.style.width = `${(m.progress * 100).toFixed(1)}%`;
 
     el.art.dataset.phase = m.look;
     el.led.style.opacity = on ? 1 : "";
     if (m.side === "dryer") {
-      el.art.dataset.heat = m.phase === "dry" || m.phase === "cool" ? m.heat : 0;
-      const tone = m.phase === "cool" ? COOL : HEAT[m.heat] || HEAT[3];
+      const tone = m.phase === "cool" ? COOL : WARM;
       el.art.style.setProperty("--heat", tone);
-      el.art.style.setProperty("--glow", `${15 + m.heat * 9}%`);
       el.p.style.setProperty("--heat", tone);
     } else {
       this._water(m);
