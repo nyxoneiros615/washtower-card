@@ -38,6 +38,6 @@ Colours follow your theme and Bubble Card variables (`--bubble-main-background-c
 | Delay (clock button) | LG ThinQ "Delayed start" or "Delayed end" number, shown only if your machine has one. May use the default cycle |
 | Power | LG ThinQ operation select first, then the SmartThinQ power switch |
 
-Starting and choosing a cycle need Remote Start switched on at the machine.
+Starting and choosing a cycle need Remote Start switched on at the machine. LG turns Remote Start off when you power the machine off or open the door. On washers that offer it, **Keep Remote Start On** in the LG ThinQ app keeps it on after a cycle ends.
 
 Tap the unit's name for all its readings. Drying time, temperature and dry level can be read but not set: neither integration offers a control for them.

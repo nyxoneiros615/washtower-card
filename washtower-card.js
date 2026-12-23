@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -742,10 +742,11 @@ class WashTowerCard extends HTMLElement {
   }
 
   _armHint(m) {
-    return `Turn on Remote Start on the ${m.side} first.`;
+    return `Remote Start is off. Close the door and hold its button on the ${m.side} for 3 seconds.`;
   }
 
   _onPower(side) {
+    if (this._busy[side]) return undefined;
     const m = this._model(side);
     const name = side;
     if (m.offline) return this._say(side, `The ${name} is offline.`);
@@ -757,9 +758,11 @@ class WashTowerCard extends HTMLElement {
       else if (!m.switchId && !missing(m.device)) commands.push(["smartthinq_sensors", "wake_up", { entity_id: m.c.device }]);
       return commands.length ? this._call(side, commands, press) : this._say(side, press);
     }
-    if ((m.running || m.phase === "paused") && !(this._confirm[side] > Date.now())) {
-      this._confirm[side] = Date.now() + 5000;
-      return this._say(side, "Mid-cycle. Tap again to power off.", 5000);
+    // Powering off also clears Remote Start, which can only be set again at the machine.
+    const active = m.running || m.phase === "paused";
+    if ((active || m.armed) && !(this._confirm[side] > Date.now())) {
+      this._confirm[side] = Date.now() + 7000;
+      return this._say(side, active ? "Mid-cycle. Tap again to power off." : "This turns Remote Start off too. Tap again to power off.", 7000);
     }
     delete this._confirm[side];
     if (m.ops.power_off) return this._operate(m, m.ops.power_off);
@@ -1025,7 +1028,7 @@ class WashTowerCard extends HTMLElement {
   _details(m) {
     if (m.offline) return "Not responding";
     if (m.machineOff && m.phase !== "done") return "";
-    if (m.armed && ["standby", "done"].includes(m.phase)) return "Remote Start is on";
+    if (m.armed !== null && ["standby", "done"].includes(m.phase) && !m.machineOff) return `Remote Start is ${m.armed ? "on" : "off"}`;
     const a = m.attrs;
     const parts = m.side === "washer"
       ? [!isBlank(a.water_temp) && a.water_temp, !isBlank(a.spin_speed) && `${a.spin_speed} spin`]
