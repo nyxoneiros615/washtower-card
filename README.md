@@ -1,6 +1,6 @@
 # WashTower Card
 
-An animated Home Assistant dashboard card for the LG WashTower, in the style of [Bubble Card](https://github.com/Clooos/Bubble-Card). It shows what the washer and dryer are doing, and lets you start, pause and choose a cycle as far as LG allows.
+An animated Home Assistant dashboard card for the LG WashTower, with a look inspired by [Bubble Card](https://github.com/Clooos/Bubble-Card) by Clooos. It shows what the washer and dryer are doing, and lets you start, pause and choose a cycle as far as LG allows.
 
 ![The card moving through filling, washing, rinsing, draining and spinning, with the dryer heating and cooling](https://raw.githubusercontent.com/nyxoneiros615/washtower-card/main/images/demo.gif)
 
@@ -140,6 +140,9 @@ Tap "Washer" or "Dryer" on the card to see every reading your machine reports.
 | Delay | LG ThinQ "Delayed start" or "Delayed end" number |
 | Power | LG ThinQ operation select, then the SmartThinQ power switch |
 
----
+## Credits
 
-This is an independent project. It is not made or endorsed by LG, Home Assistant or Bubble Card.
+- **[Bubble Card](https://github.com/Clooos/Bubble-Card) by [Clooos](https://github.com/Clooos)** inspired the look of this card: the rounded pills, round icon buttons and overall layout. This card is written separately and doesn't include Bubble Card's code, but it reads the same theme variables so the two match. If you like this style, go and see the original.
+- **[SmartThinQ LGE Sensors](https://github.com/ollo69/ha-smartthinq-sensors) by [ollo69](https://github.com/ollo69)** makes choosing a cycle possible.
+
+This is an independent project. It is not made or endorsed by LG, Home Assistant, or the authors of Bubble Card or SmartThinQ LGE Sensors.
