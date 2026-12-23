@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -49,7 +49,7 @@ const isBlank = (v) => ["", "none", "unknown", "unavailable", "n a", "off"].incl
 /** Turn any LG status, from either integration, into one animation phase. */
 function phaseOf(raw, side) {
   const s = clean(raw).replace(/^state /, "");
-  if (["", "off", "power off", "none", "unknown", "unavailable"].includes(s)) return "off";
+  if (["", "off", "power off", "sleep", "none", "unknown", "unavailable"].includes(s)) return "off";
   if (/error|fail|as pop up/.test(s)) return "error";
   if (/pause|rinse hold/.test(s)) return "paused";
   if (/cool/.test(s)) return "cool";
@@ -105,6 +105,9 @@ function heatLevel(temp, course) {
   if (/towel|heavy|sanitary|jean|antibac|bedding/.test(c)) return 5;
   return 3;
 }
+
+/** LG throttles the unofficial API that SmartThinQ uses, and answers with this text when it does. */
+const isBlocked = (err) => /official api|native api|smartsolution/i.test(err?.message ?? "");
 
 /* ---------- drawing ---------- */
 
@@ -609,27 +612,51 @@ class WashTowerCard extends HTMLElement {
     this._render();
   }
 
-  async _call(side, domain, service, data) {
+  /** Send one command. Resolves to undefined when it worked, otherwise to the error. */
+  async _send(domain, service, data) {
+    const attempt = () => this._hass.callService(domain, service, data, undefined, false);
+    try {
+      await attempt();
+      return undefined;
+    } catch (err) {
+      if (!isBlocked(err)) return err ?? new Error("Unknown error");
+    }
+    // SmartThinQ takes a new client ID after a refusal, so one retry often works. More would risk a 24 hour block.
+    await new Promise((done) => setTimeout(done, 2500));
+    try {
+      await attempt();
+      return undefined;
+    } catch (err) {
+      return err ?? new Error("Unknown error");
+    }
+  }
+
+  /** Try commands in order until one works. `failed` replaces the raw error when LG blocks the last one. */
+  async _call(side, commands, failed) {
     const before = this._model(side);
     clearTimeout(this._busy[side]?.timer);
     this._busy[side] = {
       key: `${before.phase}|${before.since}`,
-      timer: setTimeout(() => { delete this._busy[side]; this._render(); }, 20000),
+      timer: setTimeout(() => { delete this._busy[side]; this._render(); }, 25000),
     };
     this._render();
-    try {
-      await this._hass.callService(domain, service, data);
-      return true;
-    } catch (err) {
-      clearTimeout(this._busy[side]?.timer);
-      delete this._busy[side];
-      this._say(side, err?.message || "LG did not accept that command.", 9000);
-      return false;
+    let error;
+    for (const command of commands) {
+      error = await this._send(...command);
+      if (!error) return true;
     }
+    clearTimeout(this._busy[side]?.timer);
+    delete this._busy[side];
+    this._say(side, isBlocked(error) || !error?.message ? failed ?? "LG refused that command. Use the machine." : error.message, 9000);
+    return false;
+  }
+
+  _operation(m, option) {
+    return ["select", "select_option", { entity_id: m.c.operation, option }];
   }
 
   _operate(m, option) {
-    return this._call(m.side, "select", "select_option", { entity_id: m.c.operation, option });
+    return this._call(m.side, [this._operation(m, option)]);
   }
 
   _armHint(m) {
@@ -641,11 +668,12 @@ class WashTowerCard extends HTMLElement {
     const name = side;
     if (m.offline) return this._say(side, `The ${name} is offline.`);
     if (m.machineOff) {
-      if (m.power?.state === "off") return this._call(side, "switch", "turn_on", { entity_id: m.switchId });
-      const wake = m.ops.power_on ?? m.ops.wake_up;
-      if (wake) return this._operate(m, wake);
-      if (!m.switchId && !missing(m.device)) return this._call(side, "smartthinq_sensors", "wake_up", { entity_id: m.c.device });
-      return this._say(side, `The ${name} is fully off. Press its power button.`);
+      const press = `LG won't wake it. Press power on the ${name}.`;
+      const wake = m.ops.wake_up ?? m.ops.power_on;
+      const commands = wake ? [this._operation(m, wake)] : []; // official integration first
+      if (m.power?.state === "off") commands.push(["switch", "turn_on", { entity_id: m.switchId }]);
+      else if (!m.switchId && !missing(m.device)) commands.push(["smartthinq_sensors", "wake_up", { entity_id: m.c.device }]);
+      return commands.length ? this._call(side, commands, press) : this._say(side, press);
     }
     if ((m.running || m.phase === "paused") && !(this._confirm[side] > Date.now())) {
       this._confirm[side] = Date.now() + 5000;
@@ -653,7 +681,7 @@ class WashTowerCard extends HTMLElement {
     }
     delete this._confirm[side];
     if (m.ops.power_off) return this._operate(m, m.ops.power_off);
-    if (m.power?.state === "on") return this._call(side, "switch", "turn_off", { entity_id: m.switchId });
+    if (m.power?.state === "on") return this._call(side, [["switch", "turn_off", { entity_id: m.switchId }]]);
     return this._say(side, `LG does not offer power off for this ${name}.`);
   }
 
@@ -665,7 +693,7 @@ class WashTowerCard extends HTMLElement {
     if (m.running) {
       const stop = m.ops.stop ?? m.ops.pause;
       if (stop) return this._operate(m, stop);
-      if (m.pauseBtn && m.pauseBtn.state !== "unavailable") return this._call(side, "button", "press", { entity_id: m.pauseId });
+      if (m.pauseBtn && m.pauseBtn.state !== "unavailable") return this._call(side, [["button", "press", { entity_id: m.pauseId }]]);
       return this._say(side, m.armed === false ? this._armHint(m) : `LG does not offer pause for this ${side}.`);
     }
     if (m.armed === false) return this._say(side, this._armHint(m));
@@ -674,7 +702,12 @@ class WashTowerCard extends HTMLElement {
       if (missing(m.device)) return this._say(side, "SmartThinQ is unavailable, so the cycle can't be sent.");
       const data = { entity_id: m.c.device };
       if (m.picked) data.course = m.picked;
-      if (await this._call(side, "smartthinq_sensors", "remote_start", data)) delete this._picked[side];
+      const failed = m.picked ? "LG blocked the cycle choice. Set it on the dial, then Start." : undefined;
+      const sent = await this._call(side, [["smartthinq_sensors", "remote_start", data]], failed);
+      delete this._picked[side];
+      // Drop the choice after a failure, so the card shows the cycle that Start will really run.
+      if (!sent && m.picked && m.select && !missing(m.select))
+        await this._send("select", "select_option", { entity_id: m.selectId, option: CURRENT_COURSE });
       return undefined;
     }
     return this._operate(m, m.ops.start);
@@ -712,10 +745,9 @@ class WashTowerCard extends HTMLElement {
     this._el[side].cycle.focus();
     const m = this._model(side);
     if (m.select && !missing(m.select)) {
-      try {
-        await this._hass.callService("select", "select_option", { entity_id: m.selectId, option });
-      } catch (err) {
-        this._say(side, err?.message || "LG did not accept that cycle.", 9000);
+      const error = await this._send("select", "select_option", { entity_id: m.selectId, option });
+      if (error) {
+        this._say(side, error.message || "LG did not accept that cycle.", 9000);
         return;
       }
     } else {
@@ -797,7 +829,7 @@ class WashTowerCard extends HTMLElement {
   _label(m) {
     if (m.offline) return "Offline";
     if (m.phase === "done") return "Done";
-    if (m.phase === "off") return "Off";
+    if (m.phase === "off") return /sleep/.test(clean(m.label)) ? "Asleep" : "Off";
     const text = String(m.label ?? "").replace(/_/g, " ").trim();
     return text ? text[0].toUpperCase() + text.slice(1) : "Ready";
   }
