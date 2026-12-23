@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -105,7 +105,7 @@ function heatLevel(temp, course) {
   if (/ultra low|extra low|very low|air|no heat/.test(t)) return 1;
   if (/(mid|medium) low/.test(t)) return 2;
   if (/(mid|medium) high/.test(t)) return 4;
-  if (/\blow\b/.test(t)) return 2;
+  if (/\blow\b/.test(t)) return 1; // LG's five settings run Low, Medium Low, Medium, Medium High, High
   if (/\bmid|medium|normal/.test(t)) return 3;
   if (/high|hot/.test(t)) return 5;
   const c = clean(course);
