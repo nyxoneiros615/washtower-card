@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.0.2";
+const VERSION = "1.1.0";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -44,7 +44,7 @@ const RUNNING = ["detect", "fill", "wash", "rinse", "drain", "spin", "dry", "coo
 
 const missing = (s) => !s || s.state === "unavailable" || s.state === "unknown";
 const clean = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const isBlank = (v) => ["", "none", "unknown", "unavailable", "n a", "off"].includes(clean(v));
+const isBlank = (v) => ["", "none", "unknown", "unavailable", "n a", "off", "not selected"].includes(clean(v));
 
 /** Turn any LG status, from either integration, into one animation phase. */
 function phaseOf(raw, side) {
@@ -90,6 +90,15 @@ function humanMinutes(m) {
   return h ? (r ? `${h} h ${r} min` : `${h} h`) : `${n} min`;
 }
 
+/** Extra readings from the SmartThinQ main sensor, for the details sheet. */
+const DETAILS = [
+  ["water_temp", "Water temperature"], ["spin_speed", "Spin speed"], ["rinse_mode", "Rinse"],
+  ["temp_control", "Drying temperature"], ["dry_level", "Dry level"], ["door_open", "Door open"], ["door_lock", "Door locked"],
+  ["child_lock", "Child lock"], ["steam", "Steam"], ["turbo_wash", "TurboWash"], ["pre_wash", "Pre-wash"], ["anti_crease", "Wrinkle care"],
+  ["crease_care", "Wrinkle care"], ["damp_dry_beep", "Damp dry beep"], ["detergent_low", "Detergent low"], ["softener_low", "Softener low"],
+  ["tubclean_count", "Cycles since tub clean"],
+];
+
 /** Heat 1 to 5, from the dryer's temperature setting, else from the cycle name. */
 function heatLevel(temp, course) {
   const t = clean(temp);
@@ -116,6 +125,7 @@ const ICON = {
   play: '<path d="M8 5.2v13.6l11-6.8z"/>',
   pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
+  clock: '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   tower: '<rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M5 12h14"/><circle cx="12" cy="7" r="2.6"/><circle cx="12" cy="17" r="2.6"/>',
@@ -289,6 +299,11 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .round.on{background:var(--tone);color:#fff}
 .pill{position:relative;display:flex;align-items:center;gap:8px;width:100%;height:42px;padding:0 14px;border-radius:21px;background:var(--wt-pill);overflow:hidden;font-size:13px;font-weight:600}
 .pill>*{position:relative}
+.row{display:flex;gap:8px}
+.row .pill{flex:1;min-width:0}
+.delay{width:42px;height:42px}
+.delay.set{background:var(--tone);color:#fff}
+.delay[hidden]{display:none}
 .pill .grow{flex:1;min-width:0}
 .pill .time{font-weight:500;white-space:nowrap}
 .pill .fill{position:absolute;inset:0 auto 0 0;width:0;background:color-mix(in srgb,var(--tone) 38%,transparent);transition:width .8s ease}
@@ -303,6 +318,12 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .sheet .round{background:var(--wt-bg)}
 .list{overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px;align-content:start;flex:1;min-height:0;scrollbar-width:thin}
 .list button{min-height:42px;padding:6px 14px;border-radius:21px;background:var(--wt-bg);font-size:13px;font-weight:500;line-height:1.2}
+.sheet .note{margin:0;padding:0 12px 8px;font-size:12px;line-height:1.4;color:var(--wt-dim)}
+.sheet .note:empty{display:none}
+.list dl{grid-column:1/-1;margin:0;padding:0 12px;font-size:13px}
+.list dl div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.list dt{color:var(--wt-dim)}.list dd{margin:0;font-weight:600;text-align:end}
+.list .wide{grid-column:1/-1;text-align:center}
 .list button[aria-pressed=true]{background:var(--wt-water);color:#fff;font-weight:600}
 @container (max-width:330px){.body{grid-template-columns:96px minmax(0,1fr);gap:10px;padding:10px}.pill{padding:0 11px}.info .s{font-size:16px}}
 @container (min-width:520px){.body{grid-template-columns:200px minmax(0,1fr);gap:20px;padding:16px}.tower{max-height:372px}}
@@ -554,10 +575,14 @@ class WashTowerCard extends HTMLElement {
     }
     const progress = left !== null && total ? Math.min(1, Math.max(0, 1 - left / total)) : 0;
 
+    // While a load runs, SmartThinQ can report "Not Selected". Use what this card sent when it started the load.
+    const sent = this._recall(side, timed);
+    if (sent) for (const k of ["temp_control", "dry_level", "water_temp", "spin_speed"]) if (isBlank(attrs[k]) && sent[k]) attrs[k] = sent[k];
+
     const courseE = this._state(c.course);
     const selectId = this._sibling(side, c.device, "select", (id) => id.endsWith("_course_selection"));
     const select = this._state(selectId);
-    const course = [courseE?.state, attrs.current_course].find((v) => !isBlank(v)) ?? "";
+    const course = [courseE?.state, attrs.current_course, sent?.course].find((v) => !isBlank(v)) ?? "";
     const options = (select?.attributes.options ?? c.courses ?? []).filter((o) => o !== CURRENT_COURSE);
     let picked = this._picked[side];
     if (select && !missing(select)) picked = select.state === CURRENT_COURSE ? undefined : select.state;
@@ -586,10 +611,39 @@ class WashTowerCard extends HTMLElement {
       ? smartPhase === "paused" && clean(attrs.remote_start) !== "off"
       : selectId ? !missing(select) : !missing(device) && clean(attrs.remote_start) === "on";
 
-    const base = { side, c, smartReady, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
+    const timer = (kind) => this._state(this._sibling(side, c.status, "number", (id, e) => new RegExp(`^relative_hour_to_${kind}`).test(e.translation_key ?? "")));
+    const starts = timer("start");
+    const stops = timer("stop");
+    const delayE = [starts, stops].find((e) => e && e.state !== "unavailable");
+    const delay = delayE && { entity: delayE, ends: delayE === stops, hours: Number(delayE.state) || 0 };
+    const cycles = this._state(this._sibling(side, c.status, "sensor", (id, e) => /^cycle_count/.test(e.translation_key ?? "")));
+
+    const base = { side, c, smartReady, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
       select, selectId, picked, armed, ops, opE, device, since: source ? Date.parse(source.last_changed) : NaN,
       power: this._state(switchId), switchId, pauseBtn: this._state(pauseId), pauseId };
     return { ...base, ...this._visual(base) };
+  }
+
+  _memoryKey(side) {
+    return `washtower-card:${this._config[side].device}`;
+  }
+
+  _remember(side, data) {
+    try {
+      localStorage.setItem(this._memoryKey(side), JSON.stringify({ ...data, at: Date.now() }));
+    } catch { /* storage can be blocked, and the card works without it */ }
+  }
+
+  /** What was sent for the load that is running now, if this browser started it. */
+  _recall(side, active) {
+    try {
+      const data = JSON.parse(localStorage.getItem(this._memoryKey(side)));
+      if (!data) return null;
+      const age = Date.now() - data.at;
+      if (active && age < 8 * 3600e3) return data;
+      if (age > 180e3) localStorage.removeItem(this._memoryKey(side)); // leave time for LG to report the start
+    } catch { /* same as above */ }
+    return null;
   }
 
   /** LG reports "Washing" and "Spinning" but not the fill or drain itself, so those open each stage. */
@@ -740,7 +794,11 @@ class WashTowerCard extends HTMLElement {
       const data = { entity_id: m.c.device };
       if (picked) data.course = picked;
       const failed = picked ? `LG blocked the cycle choice. Set it and start on the ${side}.` : undefined;
+      const { temp_control, dry_level, water_temp, spin_speed } = m.attrs;
+      const known = Object.fromEntries(Object.entries({ temp_control, dry_level, water_temp, spin_speed }).filter(([, v]) => !isBlank(v)));
       const sent = await this._call(side, [["smartthinq_sensors", "remote_start", data]], failed);
+      // A newly picked cycle brings its own settings, so only its name is certain.
+      if (sent && m.phase !== "paused") this._remember(side, picked ? { course: picked } : { course: m.course, ...known });
       if (sent || picked) {
         delete this._picked[side];
         // Drop the choice after a failure, so the card never shows a cycle that will not run.
@@ -771,26 +829,108 @@ class WashTowerCard extends HTMLElement {
     return this._openSheet(m);
   }
 
-  _openSheet(m) {
-    const { sheet, list, sheetTitle } = this._el;
-    sheetTitle.textContent = `${TITLE[m.side]} cycle`;
-    const current = clean(m.picked ?? m.course);
-    list.replaceChildren(
-      ...m.options.map((option) => {
-        const b = document.createElement("button");
-        b.textContent = option.replace(/_/g, " ");
-        b.setAttribute("aria-pressed", String(clean(option) === current));
-        b.addEventListener("click", () => this._pick(m.side, option));
-        return b;
-      })
-    );
+  _showSheet(title, note, nodes, opener) {
+    const { sheet, list, sheetTitle, note: noteEl } = this._el;
+    sheetTitle.textContent = title;
+    noteEl.textContent = note;
+    list.replaceChildren(...nodes);
+    list.scrollTop = 0;
+    sheet.setAttribute("aria-label", title);
     sheet.hidden = false;
+    this._opener = opener;
     sheet.querySelector("[data-close]").focus();
   }
 
-  async _pick(side, option) {
+  _closeSheet() {
     this._el.sheet.hidden = true;
-    this._el[side].cycle.focus();
+    this._opener?.focus();
+  }
+
+  _option(text, pressed, run) {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (pressed !== undefined) b.setAttribute("aria-pressed", String(pressed));
+    b.addEventListener("click", run);
+    return b;
+  }
+
+  _openSheet(m) {
+    const current = clean(m.picked ?? m.course);
+    const nodes = m.options.map((o) => this._option(o.replace(/_/g, " "), clean(o) === current, () => this._pick(m.side, o)));
+    this._showSheet(`${TITLE[m.side]} cycle`, "", nodes, this._el[m.side].cycle);
+  }
+
+  _onDelay(side) {
+    const m = this._model(side);
+    if (!m.delay) return undefined;
+    if (m.running || m.phase === "paused") return this._say(side, "A delay can only be set before the cycle starts.");
+    if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
+    if (m.armed === false) return this._say(side, this._armHint(m));
+    const { entity, ends, hours } = m.delay;
+    const max = Math.min(24, Number(entity.attributes.max) || 19);
+    const nodes = Array.from({ length: max }, (_, i) => i + 1).map((h) =>
+      this._option(`${h} ${h === 1 ? "hour" : "hours"}`, h === hours, () => this._setDelay(side, h)));
+    if (hours) nodes.unshift(this._option("No delay", false, () => this._setDelay(side, 0)));
+    return this._showSheet(`${TITLE[side]}: ${ends ? "finish in" : "start in"}`,
+      "LG ThinQ sets this timer and may use the default cycle. Check the machine's display after setting it.", nodes, this._el[side].delay);
+  }
+
+  async _setDelay(side, value) {
+    this._closeSheet();
+    const m = this._model(side);
+    if (!m.delay) return;
+    const id = m.delay.entity.entity_id;
+    const sent = await this._call(side, [["number", "set_value", { entity_id: id, value }]]);
+    clearTimeout(this._busy[side]?.timer); // a timer does not change the status, so nothing else would clear this
+    delete this._busy[side];
+    if (sent) this._say(side, value ? `Delay sent: ${value} h. Check the display.` : "Delay cleared.", 6000);
+  }
+
+  _onInfo(side) {
+    const m = this._model(side);
+    const onOff = (v) => ({ on: "Yes", off: "No" })[clean(v)] ?? String(v).replace(/_/g, " ");
+    const seen = new Set();
+    const rows = [["Status", this._label(m)], ["Cycle", (m.picked ?? m.course).replace(/_/g, " ")]];
+    if (m.left) rows.push(["Time left", humanMinutes(m.left)], ["Finishes at", this._finish(m)]);
+    if (m.total) rows.push(["Total time", humanMinutes(m.total)]);
+    if (m.armed !== null && !m.offline) rows.push(["Remote Start", m.armed ? "On" : "Off"]);
+    if (m.phase === "error" && !isBlank(m.attrs.error_message)) rows.push(["Error", m.attrs.error_message]);
+    for (const [key, name] of DETAILS) {
+      const v = m.attrs[key];
+      const empty = v === undefined || v === null || (clean(v) !== "off" && isBlank(v));
+      if (empty || seen.has(name)) continue;
+      seen.add(name);
+      rows.push([name, onOff(v)]);
+    }
+    if (!missing(m.cycles)) rows.push(["Cycles run", m.cycles.state]);
+    const dl = document.createElement("dl");
+    for (const [name, value] of rows.filter(([, v]) => v)) {
+      const row = document.createElement("div");
+      const dt = document.createElement("dt");
+      const dd = document.createElement("dd");
+      dt.textContent = name;
+      dd.textContent = value;
+      row.append(dt, dd);
+      dl.append(row);
+    }
+    const more = this._option("Open history", undefined, () => { this._closeSheet(); this._moreInfo(side); });
+    more.className = "wide";
+    this._showSheet(TITLE[side], "", [dl, more], this._el[side].info);
+  }
+
+  _finish(m) {
+    const { language, time_format: format } = this._hass.locale ?? {};
+    const options = { hour: "numeric", minute: "2-digit" };
+    if (format === "12" || format === "24") options.hour12 = format === "12";
+    try {
+      return new Date(Date.now() + m.left * 60000).toLocaleTimeString(language, options);
+    } catch {
+      return new Date(Date.now() + m.left * 60000).toLocaleTimeString([], options);
+    }
+  }
+
+  async _pick(side, option) {
+    this._closeSheet();
     const m = this._model(side);
     if (m.select && !missing(m.select)) {
       const error = await this._send("select", "select_option", { entity_id: m.selectId, option });
@@ -819,30 +959,30 @@ class WashTowerCard extends HTMLElement {
           <button class="info" data-do="info"><span class="t">${TITLE[side]}</span><span class="s ellip"></span><span class="d ellip" role="status"></span></button>
           <button class="round power" data-do="power">${icon("power")}</button>
         </div>
-        <button class="pill cycle" data-do="cycle"><span class="grow ellip"></span>${icon("chevron")}</button>
+        <div class="row"><button class="pill cycle" data-do="cycle"><span class="grow ellip"></span>${icon("chevron")}</button><button class="round delay" data-do="delay" hidden>${icon("clock")}</button></div>
         <button class="pill act" data-do="action"><span class="fill"></span><span class="ic"></span><span class="grow"></span><span class="time"></span></button>
       </section>`;
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
       <ha-card>
         <div class="head"><span class="badge">${icon("tower")}</span><div><b class="ellip"></b><span class="ellip sum"></span></div></div>
         <div class="body">${towerArt()}<div class="panels">${SIDES.map(panel).join("")}</div>
-          <div class="sheet" role="dialog" aria-label="Choose a cycle" hidden><header><span></span><button class="round" data-close aria-label="Close">${icon("close")}</button></header><div class="list"></div></div>
+          <div class="sheet" role="dialog" hidden><header><span></span><button class="round" data-close aria-label="Close">${icon("close")}</button></header><p class="note"></p><div class="list"></div></div>
         </div>
       </ha-card>`;
     const $ = (s, root = this.shadowRoot) => root.querySelector(s);
-    this._el = { head: $(".head"), title: $(".head b"), sum: $(".sum"), sheet: $(".sheet"), sheetTitle: $(".sheet header span"), list: $(".list"), level: $(".level") };
+    this._el = { head: $(".head"), title: $(".head b"), sum: $(".sum"), sheet: $(".sheet"), sheetTitle: $(".sheet header span"), note: $(".note"), list: $(".list"), level: $(".level") };
     this._levels = {};
     for (const side of SIDES) {
       const p = $(`[data-panel=${side}]`);
-      this._el[side] = { p, s: $(".s", p), d: $(".d", p), power: $(".power", p), cycle: $(".cycle", p), course: $(".cycle .grow", p),
+      this._el[side] = { p, s: $(".s", p), d: $(".d", p), info: $(".info", p), delay: $(".delay", p), power: $(".power", p), cycle: $(".cycle", p), course: $(".cycle .grow", p),
         act: $(".act", p), fill: $(".fill", p), ic: $(".ic", p), verb: $(".act .grow", p), time: $(".time", p), art: $(`.unit.${side}`), led: $(`.led-${side}`) };
-      const run = { info: () => this._moreInfo(side), power: () => this._onPower(side), cycle: () => this._onCycle(side), action: () => this._onAction(side) };
+      const run = { info: () => this._onInfo(side), delay: () => this._onDelay(side), power: () => this._onPower(side), cycle: () => this._onCycle(side), action: () => this._onAction(side) };
       p.addEventListener("click", (e) => {
         const b = e.target.closest("[data-do]");
         if (b && this._hass) run[b.dataset.do]();
       });
     }
-    const close = () => (this._el.sheet.hidden = true);
+    const close = () => this._closeSheet();
     $("[data-close]").addEventListener("click", close);
     this._el.sheet.addEventListener("keydown", (e) => e.key === "Escape" && close());
   }
@@ -890,6 +1030,8 @@ class WashTowerCard extends HTMLElement {
     const parts = m.side === "washer"
       ? [!isBlank(a.water_temp) && a.water_temp, !isBlank(a.spin_speed) && `${a.spin_speed} spin`]
       : [!isBlank(a.temp_control) && `${a.temp_control} heat`, !isBlank(a.dry_level) && `${a.dry_level} dry`];
+    if (m.left && m.running) parts.unshift(`Ends ${this._finish(m)}`);
+    if (clean(a.door_open) === "on") parts.unshift("Door open");
     return parts.filter(Boolean).join(", ");
   }
 
@@ -917,6 +1059,13 @@ class WashTowerCard extends HTMLElement {
     el.course.textContent = (m.picked ?? m.course).replace(/_/g, " ") || "Cycle";
     el.cycle.setAttribute("aria-label", `${TITLE[m.side]} cycle: ${m.picked ?? (m.course || "not set")}`);
     el.cycle.setAttribute("aria-disabled", String(!(canStart && !m.running && m.phase !== "paused" && m.options.length > 0)));
+
+    el.delay.hidden = !m.delay;
+    if (m.delay) {
+      el.delay.classList.toggle("set", m.delay.hours > 0 && on);
+      el.delay.setAttribute("aria-label", `${TITLE[m.side]} delay${m.delay.hours ? `: ${m.delay.hours} hours` : ""}`);
+      el.delay.setAttribute("aria-disabled", String(!canStart || m.running || m.phase === "paused"));
+    }
 
     const verb = m.running ? "Pause" : m.phase === "paused" ? "Resume" : "Start";
     if (el.verb.textContent !== verb) {

@@ -35,11 +35,9 @@ Colours follow your theme and Bubble Card variables (`--bubble-main-background-c
 | Start, resume | SmartThinQ `remote_start`, which keeps your cycle. If that fails, LG ThinQ after a second tap, which may run the default cycle |
 | Pause | LG ThinQ operation select |
 | Cycle list | SmartThinQ "Course selection" select, found automatically on the same device |
+| Delay (clock button) | LG ThinQ "Delayed start" or "Delayed end" number, shown only if your machine has one. May use the default cycle |
 | Power | LG ThinQ operation select first, then the SmartThinQ power switch |
 
 Starting and choosing a cycle need Remote Start switched on at the machine.
 
-| Cycle list | SmartThinQ "Course selection" select, found automatically on the same device |
-| Power | LG ThinQ operation select, or the SmartThinQ power switch or `wake_up` action |
-
-Starting and choosing a cycle need Remote Start switched on at the machine.
+Tap the unit's name for all its readings. Drying time, temperature and dry level can be read but not set: neither integration offers a control for them.
