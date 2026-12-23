@@ -23,7 +23,7 @@ An animated Home Assistant dashboard card for the LG WashTower, with a look insp
 | You want to | Does it work? |
 |---|---|
 | See status, time left and finish time | Yes |
-| See energy use, cycles run and LG's last notice | Yes, if LG ThinQ reports them for your machine |
+| See when the last load finished, energy use and cycles run | Yes, if LG ThinQ reports them for your machine |
 | Start and resume | Yes, with Remote Start on, but see the warning above |
 | Pause | Yes |
 | Power off | Yes, but this also turns Remote Start off |
@@ -104,6 +104,7 @@ Remote Start, the delay timer, energy use, cycles run, notices and errors are fo
 |---|---|---|
 | `name` | `WashTower` | Title at the top of the card |
 | `show_header` | `true` | Shows or hides the title bar |
+| `show_stats` | `true` | Shows up to three readings for each unit, such as the last load, energy use and cycles run |
 | `fill_seconds` | `90` | How long the filling animation lasts |
 | `drain_seconds` | `60` | How long the draining animation lasts |
 | `confirm_start` | `true` | Asks for a second tap before Start and Resume, because LG may run its default cycle |

@@ -5,11 +5,12 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 
 const DEFAULTS = {
   name: "WashTower",
   show_header: true,
+  show_stats: true,
   fill_seconds: 90,
   drain_seconds: 60,
   confirm_start: true, // LG ThinQ's start can run the default cycle, so ask for a second tap
@@ -252,6 +253,10 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .round.on{background:var(--tone);color:#fff}
 .pill{position:relative;display:flex;align-items:center;gap:8px;width:100%;height:42px;padding:0 14px;border-radius:21px;background:var(--wt-pill);overflow:hidden;font-size:13px;font-weight:600}
 .pill>*{position:relative}
+.stats{margin:0;font-size:12px;line-height:1.5;cursor:pointer}
+.stats:empty{display:none}
+.stats div{display:flex;justify-content:space-between;gap:8px;white-space:nowrap}
+.stats dt{color:var(--wt-dim)}.stats dd{margin:0;font-weight:600;overflow:hidden;text-overflow:ellipsis}
 .row{display:flex;gap:8px}
 .row .pill{flex:1;min-width:0}
 .delay{width:42px;height:42px}
@@ -393,6 +398,7 @@ class WashTowerCard extends HTMLElement {
     const labels = {
       name: "Name",
       show_header: "Show header",
+      show_stats: "Show last load, energy and cycles",
       fill_seconds: "Fill animation (seconds)",
       drain_seconds: "Drain animation (seconds)",
       confirm_start: "Ask before starting (LG may run its default cycle)",
@@ -405,6 +411,7 @@ class WashTowerCard extends HTMLElement {
       schema: [
         { name: "name", selector: { text: {} } },
         { name: "show_header", selector: { boolean: {} } },
+        { name: "show_stats", selector: { boolean: {} } },
         { name: "fill_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
         { name: "drain_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
         { name: "confirm_start", selector: { boolean: {} } },
@@ -692,18 +699,38 @@ class WashTowerCard extends HTMLElement {
     if (!missing(m.cycles)) rows.push(["Cycles run", m.cycles.state]);
     if (!missing(m.notice)) rows.push(["Last notice", `${this._eventText(m.notice)}, ${this._clock(m.notice.state, true)}`]);
     const dl = document.createElement("dl");
-    for (const [name, value] of rows.filter(([, v]) => v)) {
+    dl.append(...this._rows(rows));
+    const more = this._option("Open history", undefined, () => { this._closeSheet(); this._moreInfo(side); });
+    more.className = "wide";
+    this._showSheet(TITLE[side], "", [dl, more], this._el[side].info);
+  }
+
+  _rows(rows) {
+    return rows.filter(([, value]) => value).map(([name, value]) => {
       const row = document.createElement("div");
       const dt = document.createElement("dt");
       const dd = document.createElement("dd");
       dt.textContent = name;
       dd.textContent = value;
       row.append(dt, dd);
-      dl.append(row);
+      return row;
+    });
+  }
+
+  /** Up to three readings for the face of the card. The details sheet has the rest. */
+  _stats(m) {
+    if (m.offline || this._config.show_stats === false) return [];
+    const rows = [];
+    if (m.running || m.phase === "paused") {
+      if (m.total) rows.push(["Total time", humanMinutes(m.total)]);
+    } else if (!missing(m.notice) && m.notice.attributes.event_type) {
+      const failed = /fail|error/.test(m.notice.attributes.event_type);
+      rows.push(["Last load", `${failed ? "Failed " : ""}${this._clock(m.notice.state, true)}`]);
     }
-    const more = this._option("Open history", undefined, () => { this._closeSheet(); this._moreInfo(side); });
-    more.className = "wide";
-    this._showSheet(TITLE[side], "", [dl, more], this._el[side].info);
+    if (!missing(m.today) && Number(m.today.state) > 0) rows.push(["Energy today", this._energy(m.today)]);
+    if (!missing(m.month)) rows.push(["Energy this month", this._energy(m.month)]);
+    if (!missing(m.cycles)) rows.push(["Cycles run", m.cycles.state]);
+    return rows.slice(0, 3);
   }
 
   /** The last event of an event entity, in words. */
@@ -728,12 +755,16 @@ class WashTowerCard extends HTMLElement {
   _clock(time, day = false) {
     const { language, time_format: format } = this._hass.locale ?? {};
     const options = { hour: "numeric", minute: "2-digit" };
-    if (day) options.weekday = "short";
+    if (day) {
+      const age = Date.now() - new Date(time);
+      if (age > 6 * 86400e3) Object.assign(options, { month: "short", day: "numeric" });
+      else if (new Date(time).toDateString() !== new Date().toDateString()) options.weekday = "short";
+    }
     if (format === "12" || format === "24") options.hour12 = format === "12";
     try {
-      return new Date(time).toLocaleTimeString(language, options);
+      return new Date(time).toLocaleString(language, options);
     } catch {
-      return new Date(time).toLocaleTimeString([], options);
+      return new Date(time).toLocaleString([], options);
     }
   }
 
@@ -751,6 +782,7 @@ class WashTowerCard extends HTMLElement {
           <button class="info" data-do="info"><span class="t">${TITLE[side]}</span><span class="s ellip"></span><span class="d ellip" role="status"></span></button>
           <button class="round power" data-do="power">${icon("power")}</button>
         </div>
+        <dl class="stats" data-do="info"></dl>
         <div class="row"><button class="pill act" data-do="action"><span class="fill"></span><span class="ic"></span><span class="grow"></span><span class="time"></span></button><button class="round delay" data-do="delay" hidden>${icon("clock")}</button></div>
       </section>`;
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
@@ -765,7 +797,7 @@ class WashTowerCard extends HTMLElement {
     this._levels = {};
     for (const side of SIDES) {
       const p = $(`[data-panel=${side}]`);
-      this._el[side] = { p, s: $(".s", p), d: $(".d", p), info: $(".info", p), delay: $(".delay", p), power: $(".power", p),
+      this._el[side] = { p, s: $(".s", p), d: $(".d", p), stats: $(".stats", p), info: $(".info", p), delay: $(".delay", p), power: $(".power", p),
         act: $(".act", p), fill: $(".fill", p), ic: $(".ic", p), verb: $(".act .grow", p), time: $(".time", p), art: $(`.unit.${side}`), led: $(`.led-${side}`) };
       const run = { info: () => this._onInfo(side), delay: () => this._onDelay(side), power: () => this._onPower(side), action: () => this._onAction(side) };
       p.addEventListener("click", (e) => {
@@ -840,6 +872,12 @@ class WashTowerCard extends HTMLElement {
     el.d.textContent = hint ?? this._details(m);
     el.d.classList.toggle("hint", Boolean(hint));
     el.d.classList.toggle("ellip", !hint);
+    const stats = this._stats(m);
+    const key = JSON.stringify(stats);
+    if (el.statsKey !== key) {
+      el.statsKey = key;
+      el.stats.replaceChildren(...this._rows(stats));
+    }
     el.power.classList.toggle("on", on);
     el.power.setAttribute("aria-label", `Turn ${m.side} ${on ? "off" : "on"}`);
 
