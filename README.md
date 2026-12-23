@@ -32,8 +32,13 @@ Colours follow your theme and Bubble Card variables (`--bubble-main-background-c
 ## What each control uses
 | Control | Sent through |
 |---|---|
-| Start, resume, pause | LG ThinQ operation select |
-| Start with a chosen cycle | SmartThinQ `remote_start` action |
+| Start, resume | SmartThinQ `remote_start`, which keeps your cycle. If that fails, LG ThinQ after a second tap, which may run the default cycle |
+| Pause | LG ThinQ operation select |
+| Cycle list | SmartThinQ "Course selection" select, found automatically on the same device |
+| Power | LG ThinQ operation select first, then the SmartThinQ power switch |
+
+Starting and choosing a cycle need Remote Start switched on at the machine.
+
 | Cycle list | SmartThinQ "Course selection" select, found automatically on the same device |
 | Power | LG ThinQ operation select, or the SmartThinQ power switch or `wake_up` action |
 
