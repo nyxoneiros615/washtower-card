@@ -7,13 +7,14 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.1.3";
+const VERSION = "1.2.0";
 
 const DEFAULTS = {
   name: "WashTower",
   show_header: true,
   fill_seconds: 90,
   drain_seconds: 60,
+  start_with: "smartthinq", // or "lg_thinq"
   washer: {
     status: "sensor.washer_current_status",
     remaining: "sensor.washer_remaining_time",
@@ -454,6 +455,7 @@ class WashTowerCard extends HTMLElement {
       show_header: "Show header",
       fill_seconds: "Fill animation (seconds)",
       drain_seconds: "Drain animation (seconds)",
+      start_with: "Start and resume through",
       status: "Status (LG ThinQ)",
       remaining: "Remaining time (LG ThinQ)",
       total: "Total time (LG ThinQ)",
@@ -469,6 +471,10 @@ class WashTowerCard extends HTMLElement {
         { name: "show_header", selector: { boolean: {} } },
         { name: "fill_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
         { name: "drain_seconds", selector: { number: { min: 0, max: 600, mode: "box" } } },
+        { name: "start_with", selector: { select: { mode: "dropdown", options: [
+          { value: "smartthinq", label: "SmartThinQ first (keeps your cycle)" },
+          { value: "lg_thinq", label: "LG ThinQ (faster, may run the default cycle)" },
+        ] } } },
         side("washer", "Washer entities"),
         side("dryer", "Dryer entities"),
       ],
@@ -591,12 +597,11 @@ class WashTowerCard extends HTMLElement {
     if (running || machineOff) picked = undefined;
 
     // Remote Start has to be armed on the machine itself. null means LG does not say.
-    const remoteIds = [
-      this._sibling(side, c.status, "binary_sensor", (id, r) => /^remote_control_enabled/.test(r.translation_key ?? "")),
-      this._sibling(side, c.device, "binary_sensor", (id) => id.endsWith("_remote_start")),
-    ];
-    const remote = remoteIds.map((id) => this._state(id)).filter((s) => !missing(s)).map((s) => s.state);
-    if (attrs.remote_start !== undefined && attrs.remote_start !== null) remote.push(clean(attrs.remote_start));
+    // LG ThinQ is pushed, so when it answers, a late SmartThinQ reading doesn't count.
+    const lgRemote = this._state(this._sibling(side, c.status, "binary_sensor", (id, e) => /^remote_control_enabled/.test(e.translation_key ?? "")));
+    const smartRemote = this._state(this._sibling(side, c.device, "binary_sensor", (id) => id.endsWith("_remote_start")));
+    const armedByLg = !missing(lgRemote);
+    const remote = armedByLg ? [lgRemote.state] : [smartRemote?.state, attrs.remote_start].map(clean);
     const armed = remote.includes("on") ? true : remote.includes("off") ? false : null;
 
     const opE = this._state(c.operation);
@@ -620,7 +625,7 @@ class WashTowerCard extends HTMLElement {
     const delay = delayE && { entity: delayE, ends: delayE === stops, hours: Number(delayE.state) || 0 };
     const cycles = this._state(this._sibling(side, c.status, "sensor", (id, e) => /^cycle_count/.test(e.translation_key ?? "")));
 
-    const base = { side, c, smartReady, smartRaw, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
+    const base = { side, c, smartReady, smartRaw, armedByLg, delay, cycles, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
       select, selectId, picked, armed, ops, opE, device, since: source ? Date.parse(source.last_changed) : NaN,
       power: this._state(switchId), switchId, pauseBtn: this._state(pauseId), pauseId };
     return { ...base, ...this._visual(base) };
@@ -672,6 +677,7 @@ class WashTowerCard extends HTMLElement {
   /* ----- actions ----- */
 
   _say(side, text, ms = 6000) {
+    delete this._confirmStart[side]; // a second tap only counts while its own warning is showing
     clearTimeout(this._hint[side]?.timer);
     this._hint[side] = { text, timer: setTimeout(() => { delete this._hint[side]; this._render(); }, ms) };
     this._render();
@@ -728,7 +734,8 @@ class WashTowerCard extends HTMLElement {
    * Ask SmartThinQ for a fresh reading. One LG request covers both units, and a request made within
    * 25 seconds of the last one silently returns old data, so a second one follows once that has passed.
    */
-  async _sync(side) {
+  async _sync(side, quiet = false) {
+    const say = (text) => quiet || this._say(side, text, 90000);
     const ready = () => this._model(side).smartReady;
     const first = this._model(side);
     if (first.smartReady || missing(first.device) || Date.now() - (this._syncDone[side] ?? 0) < 60000) return first;
@@ -737,10 +744,10 @@ class WashTowerCard extends HTMLElement {
       while (Date.now() < time && !ready() && this.isConnected) await new Promise((done) => setTimeout(done, 400));
     };
     this._syncing[side] = true;
-    this._say(side, "Checking with SmartThinQ…", 90000);
+    say("Checking with SmartThinQ…");
     for (let i = 0; i < 2 && !ready() && this.isConnected; i++) {
       if (Date.now() - this._syncAt < this._syncGap) {
-        this._say(side, "Still checking. This can take 30 seconds…", 90000);
+        say("Still checking. This can take 30 seconds…");
         await until(this._syncAt + this._syncGap);
         if (ready() || !this.isConnected) break;
       }
@@ -749,8 +756,10 @@ class WashTowerCard extends HTMLElement {
       await until(Date.now() + 6000);
     }
     this._syncing[side] = false;
-    clearTimeout(this._hint[side]?.timer);
-    delete this._hint[side];
+    if (!quiet) {
+      clearTimeout(this._hint[side]?.timer);
+      delete this._hint[side];
+    }
     if (!ready()) this._syncDone[side] = Date.now();
     this._render();
     return this._model(side);
@@ -794,7 +803,8 @@ class WashTowerCard extends HTMLElement {
   }
 
   async _onAction(side) {
-    if (this._syncing[side] || this._busy[side]) return undefined;
+    const confirmed = this._confirmStart[side] > Date.now();
+    if (this._busy[side] || (this._syncing[side] && !confirmed)) return undefined;
     let m = this._model(side);
     if (m.offline) return this._say(side, `The ${side} is offline.`);
     if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
@@ -808,10 +818,12 @@ class WashTowerCard extends HTMLElement {
 
     // LG ThinQ's start, and resume, can swap the cycle for the default one (home-assistant/core#172035).
     // SmartThinQ sends the cycle along, so it goes first, and LG ThinQ needs a second tap.
-    if (this._confirmStart[side] > Date.now() && m.ops.start) {
+    const official = m.ops.start && !m.picked;
+    if (official && (confirmed || this._config.start_with === "lg_thinq")) {
       delete this._confirmStart[side];
-      return this._operate(m, m.ops.start);
+      return m.armed === false && m.armedByLg ? this._say(side, this._armHint(m)) : this._operate(m, m.ops.start);
     }
+    if (official && !m.smartReady) return this._startWithout(m);
     m = await this._sync(side);
     if (m.running || m.machineOff || !this.isConnected) return undefined; // changed while syncing
     if (m.armed === false) return this._say(side, this._armHint(m));
@@ -834,10 +846,24 @@ class WashTowerCard extends HTMLElement {
       }
     }
     if (!m.ops.start) return this._say(side, `LG won't start it from here. Press Start on the ${side}.`);
-    this._confirmStart[side] = Date.now() + 9000;
-    return this._say(side, m.phase === "paused"
-      ? "This may restart with the default cycle. Tap Resume again to go ahead."
-      : "This may run the default cycle, not the one on the dial. Tap Start again to go ahead.", 9000);
+    return this._warnStart(m, "", 9000);
+  }
+
+  _warnStart(m, lead, ms) {
+    const verb = m.phase === "paused" ? "Resume" : "Start";
+    this._say(m.side, `${lead}${verb} may run the default cycle. Tap ${verb} again to go ahead.`, ms);
+    this._confirmStart[m.side] = Date.now() + ms;
+  }
+
+  /** SmartThinQ is behind. Offer LG ThinQ right away, and catch up in the background. */
+  async _startWithout(m) {
+    const { side } = m;
+    if (m.armed === false && (m.armedByLg || (await this._sync(side)).armed === false)) return this._say(side, this._armHint(m));
+    this._warnStart(m, "SmartThinQ is behind, so ", 36000);
+    const now = await this._sync(side, true);
+    if (now.smartReady && this._confirmStart[side] && !this._busy[side])
+      this._say(side, `SmartThinQ is ready. Tap ${now.phase === "paused" ? "Resume" : "Start"} to use your cycle.`, 9000);
+    return undefined;
   }
 
   async _onCycle(side) {

@@ -36,7 +36,7 @@ An animated Home Assistant dashboard card for the LG WashTower, in the style of 
 - **Some of the animation is estimated.** LG usually doesn't report filling or draining, so the card shows filling at the start of each wash and rinse, and draining at the start of each spin. If the dryer doesn't report its temperature, the heat level is a guess from the cycle name.
 - **Settings can disappear mid-load.** SmartThinQ may stop reporting the cycle, temperature and dry level while a load runs. The card remembers what it knew for loads you start from it, in that browser only.
 - **The wrong cycle is possible with LG ThinQ's own start.** [Owners report](https://github.com/home-assistant/core/issues/172035) that it can run the default cycle instead of yours. The card starts through SmartThinQ first, and asks for a second tap before using LG ThinQ's start. The delay timer also goes through LG ThinQ, so check the machine's display after setting one.
-- **The two integrations can disagree for a few minutes.** Tapping Cycle or Start makes SmartThinQ check again, which can take about 30 seconds.
+- **SmartThinQ can be a few minutes behind.** Status, time left, pause, power and delay use LG ThinQ, so they aren't affected. Tapping Cycle makes SmartThinQ check again, which can take about 30 seconds.
 - **It needs the internet.** Both integrations go through LG's cloud.
 - **It is in English only.** With SmartThinQ set to another language, some statuses may not be recognised.
 
@@ -112,6 +112,7 @@ The cycle list, power switch, delay timer and Remote Start status are found auto
 | `show_header` | `true` | Shows or hides the title bar |
 | `fill_seconds` | `90` | How long the filling animation lasts |
 | `drain_seconds` | `60` | How long the draining animation lasts |
+| `start_with` | `smartthinq` | `lg_thinq` always starts through the official integration. It doesn't wait or warn, but may run the default cycle. A cycle picked on the card still goes through SmartThinQ |
 
 Colours follow your theme and these Bubble Card variables: `--bubble-main-background-color`, `--bubble-icon-background-color` and `--bubble-border-radius`. Set `--washtower-water-color` to change the blue.
 
@@ -133,7 +134,7 @@ Tap "Washer" or "Dryer" on the card to see every reading your machine reports.
 
 | Control | Sent through |
 |---|---|
-| Start, resume | SmartThinQ `remote_start`. If that fails, LG ThinQ after a second tap |
+| Start, resume | SmartThinQ `remote_start`. If that is behind or fails, LG ThinQ after a second tap |
 | Pause | LG ThinQ operation select |
 | Cycle | SmartThinQ "Course selection" select |
 | Delay | LG ThinQ "Delayed start" or "Delayed end" number |
