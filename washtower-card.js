@@ -7,7 +7,7 @@
  *
  * Minimal use:   type: custom:washtower-card
  */
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 
 const DEFAULTS = {
   name: "WashTower",
@@ -283,7 +283,7 @@ button:focus-visible{outline:2px solid var(--wt-water);outline-offset:2px}
 .info .s{display:block;font-size:18px;font-weight:600;line-height:1.25}
 .info .d{display:block;font-size:12px;color:var(--wt-dim);line-height:1.35;min-height:1.35em}
 .info .d.hint{color:var(--wt-text);white-space:normal}
-.info:has(.hint) .t{display:none}
+.info:has(.hint) .s{display:none}
 .ic{display:flex}
 .round{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:var(--wt-pill);flex:none;transition:background .3s,color .3s}
 .round.on{background:var(--tone);color:#fff}
@@ -405,6 +405,9 @@ class WashTowerCard extends HTMLElement {
     this._busy = {};
     this._hint = {};
     this._confirm = {};
+    this._confirmStart = {};
+    this._syncing = {};
+    this._synced = {};
     this._levels = {};
   }
 
@@ -577,7 +580,13 @@ class WashTowerCard extends HTMLElement {
     const switchId = this._sibling(side, c.device, "switch", (id) => id.endsWith("_power"));
     const pauseId = this._sibling(side, c.device, "button", (id) => id.endsWith("_pause"));
 
-    const base = { side, c, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
+    // SmartThinQ polls every few minutes, so it can lag behind the machine and LG ThinQ.
+    // Its cycle select only opens before a start, so a pause is judged by its own run state.
+    const smartReady = phase === "paused"
+      ? smartPhase === "paused" && clean(attrs.remote_start) !== "off"
+      : selectId ? !missing(select) : !missing(device) && clean(attrs.remote_start) === "on";
+
+    const base = { side, c, smartReady, attrs, phase, label, offline, machineOff, running, left, total, progress, course, options,
       select, selectId, picked, armed, ops, opE, device, since: source ? Date.parse(source.last_changed) : NaN,
       power: this._state(switchId), switchId, pauseBtn: this._state(pauseId), pauseId };
     return { ...base, ...this._visual(base) };
@@ -659,6 +668,25 @@ class WashTowerCard extends HTMLElement {
     return this._call(m.side, [this._operation(m, option)]);
   }
 
+  /** Ask SmartThinQ for a fresh reading, at most once a minute because LG blocks heavy polling. */
+  async _sync(side) {
+    let m = this._model(side);
+    if (m.smartReady || missing(m.device)) return m;
+    if (Date.now() - (this._synced[side] ?? 0) > 60000) {
+      this._synced[side] = Date.now();
+      this._syncing[side] = true;
+      this._say(side, "Checking with SmartThinQ…", 20000);
+      const error = await this._send("homeassistant", "update_entity", { entity_id: m.c.device });
+      for (let i = 0; i < 20 && !error && !this._model(side).smartReady; i++) await new Promise((done) => setTimeout(done, 500));
+      this._syncing[side] = false;
+      clearTimeout(this._hint[side]?.timer);
+      delete this._hint[side];
+      this._render();
+      m = this._model(side);
+    }
+    return m;
+  }
+
   _armHint(m) {
     return `Turn on Remote Start on the ${m.side} first.`;
   }
@@ -686,7 +714,8 @@ class WashTowerCard extends HTMLElement {
   }
 
   async _onAction(side) {
-    const m = this._model(side);
+    if (this._syncing[side] || this._busy[side]) return undefined;
+    let m = this._model(side);
     if (m.offline) return this._say(side, `The ${side} is offline.`);
     if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
     if (m.phase === "error") return this._say(side, `Clear the error on the ${side} first.`);
@@ -696,30 +725,49 @@ class WashTowerCard extends HTMLElement {
       if (m.pauseBtn && m.pauseBtn.state !== "unavailable") return this._call(side, [["button", "press", { entity_id: m.pauseId }]]);
       return this._say(side, m.armed === false ? this._armHint(m) : `LG does not offer pause for this ${side}.`);
     }
-    if (m.armed === false) return this._say(side, this._armHint(m));
-    // Only SmartThinQ can start a chosen cycle. LG ThinQ starts whatever the dial is on.
-    if (m.picked || !m.ops.start) {
-      if (missing(m.device)) return this._say(side, "SmartThinQ is unavailable, so the cycle can't be sent.");
-      const data = { entity_id: m.c.device };
-      if (m.picked) data.course = m.picked;
-      const failed = m.picked ? "LG blocked the cycle choice. Set it on the dial, then Start." : undefined;
-      const sent = await this._call(side, [["smartthinq_sensors", "remote_start", data]], failed);
-      delete this._picked[side];
-      // Drop the choice after a failure, so the card shows the cycle that Start will really run.
-      if (!sent && m.picked && m.select && !missing(m.select))
-        await this._send("select", "select_option", { entity_id: m.selectId, option: CURRENT_COURSE });
-      return undefined;
+
+    // LG ThinQ's start, and resume, can swap the cycle for the default one (home-assistant/core#172035).
+    // SmartThinQ sends the cycle along, so it goes first, and LG ThinQ needs a second tap.
+    if (this._confirmStart[side] > Date.now() && m.ops.start) {
+      delete this._confirmStart[side];
+      return this._operate(m, m.ops.start);
     }
-    return this._operate(m, m.ops.start);
+    m = await this._sync(side);
+    if (m.running || m.machineOff) return undefined; // changed while syncing
+    if (m.armed === false) return this._say(side, this._armHint(m));
+    const picked = m.picked;
+    if (m.smartReady || (picked && !missing(m.device))) {
+      const data = { entity_id: m.c.device };
+      if (picked) data.course = picked;
+      const failed = picked ? `LG blocked the cycle choice. Set it and start on the ${side}.` : undefined;
+      const sent = await this._call(side, [["smartthinq_sensors", "remote_start", data]], failed);
+      if (sent || picked) {
+        delete this._picked[side];
+        // Drop the choice after a failure, so the card never shows a cycle that will not run.
+        if (!sent && !missing(m.select))
+          await this._send("select", "select_option", { entity_id: m.selectId, option: CURRENT_COURSE });
+        return undefined;
+      }
+    }
+    if (!m.ops.start) return this._say(side, `LG won't start it from here. Press Start on the ${side}.`);
+    this._confirmStart[side] = Date.now() + 9000;
+    return this._say(side, m.phase === "paused"
+      ? "This may restart with the default cycle. Tap Resume again to go ahead."
+      : "This may run the default cycle, not the one on the dial. Tap Start again to go ahead.", 9000);
   }
 
-  _onCycle(side) {
-    const m = this._model(side);
+  async _onCycle(side) {
+    if (this._syncing[side]) return undefined;
+    let m = this._model(side);
     if (m.running) return this._say(side, "The cycle can't change while it is running.");
     if (m.phase === "paused") return this._say(side, "The cycle can't change once it has started.");
     if (m.machineOff) return this._say(side, `Turn the ${side} on and set Remote Start first.`);
     if (!m.options.length) return this._say(side, "No cycle list from SmartThinQ yet.");
-    if (m.armed === false || (m.select && m.select.state === "unavailable")) return this._say(side, this._armHint(m));
+    m = await this._sync(side);
+    if (m.running || m.machineOff) return undefined; // changed while syncing
+    if (m.select && !m.smartReady)
+      return this._say(side, m.armed === false ? this._armHint(m) : `SmartThinQ hasn't caught up with the ${side}. Try again in a few minutes.`, 9000);
+    if (m.armed === false) return this._say(side, this._armHint(m));
     return this._openSheet(m);
   }
 
@@ -858,7 +906,7 @@ class WashTowerCard extends HTMLElement {
     const on = !m.machineOff && !m.offline;
     const canStart = on && m.armed !== false && m.phase !== "error";
 
-    el.p.classList.toggle("busy", Boolean(this._busy[m.side]));
+    el.p.classList.toggle("busy", Boolean(this._busy[m.side] || this._syncing[m.side]));
     el.s.textContent = this._label(m);
     el.d.textContent = hint ?? this._details(m);
     el.d.classList.toggle("hint", Boolean(hint));
